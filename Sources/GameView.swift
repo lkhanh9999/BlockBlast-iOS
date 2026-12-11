@@ -183,6 +183,7 @@ final class GameViewModel: ObservableObject {
     @Published var soundOn: Bool = UserDefaults.standard.object(forKey: "bb_sound") as? Bool ?? true
     @Published var isGameOver: Bool = false
 
+    @Published var boardFrame: CGRect = .zero
     @Published var draggingSlot: Int? = nil
     @Published var dragCenterGlobal: CGPoint = .zero
     @Published var ghostCells: [GridPos: BlockColor] = [:]
@@ -273,7 +274,7 @@ final class GameViewModel: ObservableObject {
         return (fullRows, fullCols)
     }
 
-    func beginOrUpdateDrag(slot: Int, globalLocation: CGPoint, boardFrame: CGRect) {
+    func beginOrUpdateDrag(slot: Int, globalLocation: CGPoint) {
         guard let piece = tray[slot], boardFrame.width > 0 else { return }
         if draggingSlot != slot {
             draggingSlot = slot
@@ -317,7 +318,7 @@ final class GameViewModel: ObservableObject {
         }
     }
 
-    func endDrag(boardFrame: CGRect) {
+    func endDrag() {
         defer {
             draggingSlot = nil
             snapPos = nil
@@ -328,10 +329,10 @@ final class GameViewModel: ObservableObject {
               let piece = tray[slot],
               let pos = snapPos,
               canPlace(piece.shape, row: pos.r, col: pos.c) else { return }
-        placePiece(slot: slot, piece: piece, startR: pos.r, startC: pos.c, boardFrame: boardFrame)
+        placePiece(slot: slot, piece: piece, startR: pos.r, startC: pos.c)
     }
 
-    private func placePiece(slot: Int, piece: BlockPiece, startR: Int, startC: Int, boardFrame: CGRect) {
+    private func placePiece(slot: Int, piece: BlockPiece, startR: Int, startC: Int) {
         var placedCount = 0
         for r in 0..<piece.rows {
             for c in 0..<piece.cols where piece.shape[r][c] == 1 {
@@ -500,11 +501,10 @@ struct BlockTileView: View {
 
 struct GameView: View {
     @StateObject private var vm = GameViewModel()
-    @State private var boardFrame: CGRect = .zero
 
     private var cellSize: CGFloat {
-        guard boardFrame.width > 0 else { return 38 }
-        return (boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize) - GameViewModel.boardGap
+        guard vm.boardFrame.width > 0 else { return 38 }
+        return (vm.boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize) - GameViewModel.boardGap
     }
 
     var body: some View {
@@ -571,9 +571,16 @@ struct GameView: View {
                         }
                     }
                     .background(GeometryReader { geo in
-                        Color.clear.preference(key: BoardFrameKey.self, value: geo.frame(in: .global))
+                        let frame = geo.frame(in: .global)
+                        Color.clear
+                            .onAppear {
+                                DispatchQueue.main.async { vm.boardFrame = frame }
+                            }
+                            .preference(key: BoardFrameKey.self, value: frame)
                     })
-                    .onPreferenceChange(BoardFrameKey.self) { boardFrame = $0 }
+                    .onPreferenceChange(BoardFrameKey.self) { newFrame in
+                        if newFrame.width > 0 { vm.boardFrame = newFrame }
+                    }
                     .aspectRatio(1, contentMode: .fit)
                     .padding(10)
                     .background(Color(hex: 0x0B1326))
@@ -670,10 +677,10 @@ struct GameView: View {
             }
         }
         .contentShape(Rectangle())
-        .gesture(
+        .highPriorityGesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in vm.beginOrUpdateDrag(slot: slot, globalLocation: value.location, boardFrame: boardFrame) }
-                .onEnded { _ in vm.endDrag(boardFrame: boardFrame) }
+                .onChanged { value in vm.beginOrUpdateDrag(slot: slot, globalLocation: value.location) }
+                .onEnded { _ in vm.endDrag() }
         )
     }
 
