@@ -44,6 +44,12 @@ struct GridPos: Hashable {
     let c: Int
 }
 
+enum ParticleKind {
+    case circle
+    case sparkle
+    case square
+}
+
 struct Particle: Identifiable {
     let id = UUID()
     var x: CGFloat
@@ -52,6 +58,28 @@ struct Particle: Identifiable {
     var vy: CGFloat
     var size: CGFloat
     var alpha: Double
+    var rotation: Double
+    var vr: Double
+    let color: Color
+    let kind: ParticleKind
+}
+
+struct LineFlash: Identifiable {
+    let id = UUID()
+    let isRow: Bool
+    let index: Int
+    var alpha: Double
+    var thicknessScale: CGFloat
+    let color: Color
+}
+
+struct FloatingPopup: Identifiable {
+    let id = UUID()
+    let text: String
+    var x: CGFloat
+    var y: CGFloat
+    var alpha: Double
+    var scale: CGFloat
     let color: Color
 }
 
@@ -272,7 +300,11 @@ final class GameViewModel: ObservableObject {
     @Published var willClearCells: Set<GridPos> = []
     @Published var clearingCells: Set<GridPos> = []
     @Published var particles: [Particle] = []
+    @Published var lineFlashes: [LineFlash] = []
+    @Published var floatingPopups: [FloatingPopup] = []
     @Published var floatBanner: String? = nil
+    @Published var boardShakeX: CGFloat = 0
+    @Published var trayGeneration: Int = 0
 
     private var snapPos: GridPos? = nil
     private var movesWithoutClear: Int = 0
@@ -300,6 +332,8 @@ final class GameViewModel: ObservableObject {
         clearingCells.removeAll()
         ghostCells.removeAll()
         willClearCells.removeAll()
+        lineFlashes.removeAll()
+        floatingPopups.removeAll()
         spawnTray()
         saveState()
         if userInitiated && soundOn {
@@ -315,6 +349,7 @@ final class GameViewModel: ObservableObject {
     }
 
     private func spawnTray() {
+        defer { trayGeneration += 1 }
         for _ in 0..<15 {
             let candidate = [randomPiece(), randomPiece(), randomPiece()]
             if candidate.contains(where: { canPlaceAnywhere($0.shape) }) {
@@ -455,23 +490,44 @@ final class GameViewModel: ObservableObject {
             let cellStep = (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize)
             let cellSize = cellStep - Self.boardGap
 
+            for r in fullRows {
+                lineFlashes.append(LineFlash(isRow: true, index: r, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
+            }
+            for c in fullCols {
+                lineFlashes.append(LineFlash(isRow: false, index: c, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
+            }
+
+            var sumX: CGFloat = 0
+            var sumY: CGFloat = 0
             for p in toClear {
+                let cx = boardFrame.minX + CGFloat(p.c) * cellStep + cellSize / 2
+                let cy = boardFrame.minY + CGFloat(p.r) * cellStep + cellSize / 2
+                sumX += cx
+                sumY += cy
                 if let col = board[p.r][p.c] {
-                    let cx = boardFrame.minX + CGFloat(p.c) * cellStep + cellSize / 2
-                    let cy = boardFrame.minY + CGFloat(p.r) * cellStep + cellSize / 2
-                    spawnBurst(at: CGPoint(x: cx, y: cy), color: col.flatColor)
+                    spawnBurst(at: CGPoint(x: cx, y: cy), color: col.flatColor, count: totalLines >= 2 ? 8 : 6)
                 }
                 board[p.r][p.c] = nil
+            }
+
+            if !toClear.isEmpty {
+                let avgX = sumX / CGFloat(toClear.count)
+                let avgY = sumY / CGFloat(toClear.count)
+                let popupColor = combo >= 2 ? Color(hex: 0x4EF2FF) : Color(hex: 0xFFE047)
+                floatingPopups.append(
+                    FloatingPopup(text: "+\(placedCount + bonus)", x: avgX, y: avgY, alpha: 1.0, scale: 0.85, color: popupColor)
+                )
             }
 
             clearingCells = toClear
             notifyHaptic.notificationOccurred(.success)
             if soundOn { SoundEngine.shared.clear(level: combo + totalLines - 1) }
+            if totalLines >= 2 || combo >= 2 { triggerBoardShake() }
 
             if combo >= 2 {
                 showBanner("COMBO x\(combo)! +\(bonus)")
             } else if totalLines >= 2 {
-                showBanner(totalLines >= 3 ? "TUYỆT ĐỈNH!" : "XUẤT SẮC!")
+                showBanner(totalLines >= 3 ? "TUYỆT ĐỈNH! ✨" : "XUẤT SẮC! ✨")
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
@@ -490,6 +546,7 @@ final class GameViewModel: ObservableObject {
             UserDefaults.standard.set(bestScore, forKey: "bb_best")
             if previousBest > 0 && !hasCelebratedBest {
                 hasCelebratedBest = true
+                spawnCelebrationSparkles()
                 if soundOn {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                         SoundEngine.shared.newRecord()
@@ -518,34 +575,94 @@ final class GameViewModel: ObservableObject {
         }
     }
 
+    private func triggerBoardShake() {
+        let offsets: [(TimeInterval, CGFloat)] = [(0.00, 6), (0.045, -5), (0.09, 3.5), (0.135, -2), (0.18, 0)]
+        for (delay, offset) in offsets {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                withAnimation(.linear(duration: 0.04)) {
+                    self?.boardShakeX = offset
+                }
+            }
+        }
+    }
+
     private func showBanner(_ text: String) {
         floatBanner = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) { [weak self] in
             if self?.floatBanner == text { self?.floatBanner = nil }
         }
     }
 
-    private func spawnBurst(at center: CGPoint, color: Color) {
-        for _ in 0..<5 {
+    private func spawnBurst(at center: CGPoint, color: Color, count: Int = 6) {
+        let kinds: [ParticleKind] = [.sparkle, .circle, .square]
+        for i in 0..<count {
             let angle = Double.random(in: 0..<(2 * .pi))
-            let speed = CGFloat.random(in: 2.0...5.0)
+            let speed = CGFloat.random(in: 2.0...6.2)
             particles.append(Particle(
-                x: center.x, y: center.y,
-                vx: cos(angle) * speed, vy: sin(angle) * speed - 1.4,
-                size: CGFloat.random(in: 5...9), alpha: 1.0, color: color
+                x: center.x,
+                y: center.y,
+                vx: cos(angle) * speed,
+                vy: sin(angle) * speed - 1.6,
+                size: CGFloat.random(in: 5...10),
+                alpha: 1.0,
+                rotation: Double.random(in: 0...(2 * .pi)),
+                vr: Double.random(in: -0.22...0.22),
+                color: i == 0 ? .white : color,
+                kind: kinds[i % kinds.count]
             ))
         }
     }
 
-    func stepParticles() {
-        guard !particles.isEmpty else { return }
-        for i in particles.indices {
-            particles[i].x += particles[i].vx
-            particles[i].y += particles[i].vy
-            particles[i].vy += 0.22
-            particles[i].alpha *= 0.92
+    private func spawnCelebrationSparkles() {
+        guard boardFrame.width > 0 else { return }
+        let goldPalette: [Color] = [Color(hex: 0xFFE047), Color(hex: 0x4EF2FF), Color(hex: 0xFF5E6C), .white]
+        for _ in 0..<28 {
+            let rx = CGFloat.random(in: boardFrame.minX...boardFrame.maxX)
+            let ry = CGFloat.random(in: (boardFrame.minY - 30)...(boardFrame.minY + boardFrame.height * 0.45))
+            let angle = Double.random(in: 0..<(2 * .pi))
+            let speed = CGFloat.random(in: 1.8...5.8)
+            particles.append(Particle(
+                x: rx,
+                y: ry,
+                vx: cos(angle) * speed,
+                vy: sin(angle) * speed - 2.4,
+                size: CGFloat.random(in: 6...12),
+                alpha: 1.0,
+                rotation: Double.random(in: 0...(2 * .pi)),
+                vr: Double.random(in: -0.25...0.25),
+                color: goldPalette.randomElement() ?? .yellow,
+                kind: .sparkle
+            ))
         }
-        particles.removeAll { $0.alpha < 0.04 }
+    }
+
+    func stepEffects() {
+        if !particles.isEmpty {
+            for i in particles.indices {
+                particles[i].x += particles[i].vx
+                particles[i].y += particles[i].vy
+                particles[i].vy += 0.20
+                particles[i].vx *= 0.985
+                particles[i].rotation += particles[i].vr
+                particles[i].alpha *= 0.93
+            }
+            particles.removeAll { $0.alpha < 0.04 }
+        }
+        if !lineFlashes.isEmpty {
+            for i in lineFlashes.indices {
+                lineFlashes[i].alpha *= 0.85
+                lineFlashes[i].thicknessScale *= 0.95
+            }
+            lineFlashes.removeAll { $0.alpha < 0.03 }
+        }
+        if !floatingPopups.isEmpty {
+            for i in floatingPopups.indices {
+                floatingPopups[i].y -= 1.3
+                floatingPopups[i].alpha *= 0.95
+                floatingPopups[i].scale = min(1.18, floatingPopups[i].scale + 0.025)
+            }
+            floatingPopups.removeAll { $0.alpha < 0.04 }
+        }
     }
 
     private func saveState() {
@@ -587,6 +704,76 @@ extension Color {
     }
 }
 
+struct StarSpec {
+    let x: CGFloat
+    let y: CGFloat
+    let size: CGFloat
+    let duration: Double
+    let delay: Double
+    let color: Color
+}
+
+struct StarfieldBackgroundView: View {
+    @State private var twinkle = false
+
+    private let stars: [StarSpec] = [
+        StarSpec(x: 0.08, y: 0.07, size: 3.0, duration: 1.9, delay: 0.0, color: .white),
+        StarSpec(x: 0.22, y: 0.14, size: 2.2, duration: 2.4, delay: 0.5, color: Color(hex: 0x4EF2FF)),
+        StarSpec(x: 0.42, y: 0.05, size: 2.8, duration: 2.1, delay: 0.2, color: Color(hex: 0xFFE047)),
+        StarSpec(x: 0.68, y: 0.09, size: 2.0, duration: 2.7, delay: 0.8, color: .white),
+        StarSpec(x: 0.89, y: 0.06, size: 3.2, duration: 1.8, delay: 0.3, color: Color(hex: 0x4EF2FF)),
+        StarSpec(x: 0.93, y: 0.22, size: 2.4, duration: 2.3, delay: 1.1, color: .white),
+        StarSpec(x: 0.05, y: 0.28, size: 2.6, duration: 2.5, delay: 0.4, color: Color(hex: 0xFFE047)),
+        StarSpec(x: 0.14, y: 0.48, size: 2.0, duration: 2.8, delay: 0.9, color: .white),
+        StarSpec(x: 0.91, y: 0.52, size: 2.8, duration: 2.0, delay: 0.6, color: Color(hex: 0x4EF2FF)),
+        StarSpec(x: 0.07, y: 0.72, size: 3.0, duration: 2.2, delay: 1.2, color: Color(hex: 0xC06CFF)),
+        StarSpec(x: 0.85, y: 0.74, size: 2.5, duration: 2.6, delay: 0.1, color: Color(hex: 0xFFE047)),
+        StarSpec(x: 0.24, y: 0.88, size: 2.2, duration: 2.1, delay: 0.7, color: .white),
+        StarSpec(x: 0.52, y: 0.93, size: 2.8, duration: 2.4, delay: 0.3, color: Color(hex: 0x4EF2FF)),
+        StarSpec(x: 0.78, y: 0.90, size: 2.4, duration: 1.9, delay: 1.0, color: .white),
+        StarSpec(x: 0.35, y: 0.20, size: 1.8, duration: 2.9, delay: 0.4, color: .white),
+        StarSpec(x: 0.74, y: 0.18, size: 2.2, duration: 2.2, delay: 0.7, color: Color(hex: 0xFFE047))
+    ]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [Color(hex: 0x1F366E), Color(hex: 0x122249), Color(hex: 0x0A1328)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                RadialGradient(
+                    colors: [Color(hex: 0x32D7FF).opacity(0.14), .clear],
+                    center: .top,
+                    startRadius: 20,
+                    endRadius: 340
+                )
+
+                ForEach(0..<stars.count, id: \.self) { i in
+                    let s = stars[i]
+                    Circle()
+                        .fill(s.color)
+                        .frame(width: s.size, height: s.size)
+                        .shadow(color: s.color.opacity(0.85), radius: s.size * 1.4)
+                        .opacity(twinkle ? 0.88 : 0.18)
+                        .scaleEffect(twinkle ? 1.25 : 0.75)
+                        .position(x: geo.size.width * s.x, y: geo.size.height * s.y)
+                        .animation(
+                            .easeInOut(duration: s.duration)
+                                .repeatForever(autoreverses: true)
+                                .delay(s.delay),
+                            value: twinkle
+                        )
+                }
+            }
+            .onAppear { twinkle = true }
+        }
+        .ignoresSafeArea()
+    }
+}
+
 struct BlockTileView: View {
     let color: BlockColor
     var cornerRadius: CGFloat = 6
@@ -597,18 +784,34 @@ struct BlockTileView: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(color.gradient)
             .overlay(
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: max(2, cornerRadius - 2), style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(isHighlighted ? 0.62 : 0.42), .white.opacity(0.0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(height: geo.size.height * 0.42)
+                        .padding(2)
+                }
+            )
+            .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(isHighlighted ? 0.85 : 0.45), .black.opacity(0.32)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
+                            colors: [.white.opacity(isHighlighted ? 0.95 : 0.55), .black.opacity(0.32)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         ),
-                        lineWidth: isHighlighted ? 2.2 : 1.5
+                        lineWidth: isHighlighted ? 2.4 : 1.5
                     )
             )
-            .shadow(color: isHighlighted ? .white.opacity(0.6) : .clear, radius: 6)
-            .opacity(isGhost ? 0.42 : 1.0)
-            .scaleEffect(isGhost || isHighlighted ? 0.95 : 1.0)
+            .shadow(color: isHighlighted ? Color(hex: 0x4EF2FF).opacity(0.85) : .clear, radius: 8)
+            .shadow(color: isHighlighted ? .white.opacity(0.75) : .clear, radius: 4)
+            .opacity(isGhost ? 0.44 : 1.0)
+            .scaleEffect(isGhost ? 0.94 : (isHighlighted ? 1.03 : 1.0))
     }
 }
 
@@ -624,8 +827,7 @@ struct GameView: View {
         GeometryReader { rootGeo in
             let rootFrame = rootGeo.frame(in: .global)
             ZStack {
-                LinearGradient(colors: [Color(hex: 0x1A2D5A), Color(hex: 0x0C162D)], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
+                StarfieldBackgroundView()
 
                 VStack(spacing: 12) {
                     HStack {
@@ -637,7 +839,8 @@ struct GameView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.1))
+                        .background(Color.white.opacity(0.11))
+                        .overlay(Capsule().stroke(Color(hex: 0xFFD54F).opacity(0.28), lineWidth: 1))
                         .clipShape(Capsule())
 
                         Spacer()
@@ -663,14 +866,23 @@ struct GameView: View {
                     }
                     .padding(.top, 6)
 
-                    VStack(spacing: 2) {
+                    VStack(spacing: 4) {
                         Text("\(vm.score)")
                             .font(.system(size: 48, weight: .black, design: .rounded))
-                            .foregroundColor(.white)
+                            .foregroundStyle(
+                                LinearGradient(colors: [.white, Color(hex: 0xCFE8FF)], startPoint: .top, endPoint: .bottom)
+                            )
+                            .shadow(color: Color(hex: 0x4EF2FF).opacity(0.28), radius: 10, y: 2)
                             .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
-                        Text(vm.combo >= 2 ? "COMBO x\(vm.combo)" : " ")
-                            .font(.system(size: 15, weight: .heavy, design: .rounded))
+
+                        Text(vm.combo >= 2 ? "🔥 COMBO x\(vm.combo)" : " ")
+                            .font(.system(size: 14, weight: .heavy, design: .rounded))
                             .foregroundColor(Color(hex: 0x4EF2FF))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 3)
+                            .background(vm.combo >= 2 ? Color(hex: 0x4EF2FF).opacity(0.16) : Color.clear)
+                            .clipShape(Capsule())
+                            .shadow(color: Color(hex: 0x4EF2FF).opacity(vm.combo >= 2 ? 0.6 : 0), radius: 8)
                             .opacity(vm.combo >= 2 ? 1 : 0)
                     }
 
@@ -698,8 +910,20 @@ struct GameView: View {
                     .padding(10)
                     .background(Color(hex: 0x0B1326))
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 2))
-                    .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [Color(hex: 0x4EF2FF).opacity(0.26), .white.opacity(0.06)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 2
+                            )
+                    )
+                    .shadow(color: Color(hex: 0x32D7FF).opacity(0.12), radius: 18)
+                    .shadow(color: .black.opacity(0.5), radius: 16, y: 8)
+                    .offset(x: vm.boardShakeX)
 
                     Spacer(minLength: 4)
 
@@ -718,15 +942,78 @@ struct GameView: View {
                         .allowsHitTesting(false)
                 }
 
-                TimelineView(.animation(minimumInterval: nil, paused: vm.particles.isEmpty)) { timeline in
-                    Canvas { context, _ in
-                        for p in vm.particles {
-                            let rect = CGRect(x: p.x - rootFrame.minX - p.size / 2, y: p.y - rootFrame.minY - p.size / 2, width: p.size, height: p.size)
-                            context.opacity = p.alpha
-                            context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(p.color))
+                TimelineView(
+                    .animation(
+                        minimumInterval: nil,
+                        paused: vm.particles.isEmpty && vm.lineFlashes.isEmpty && vm.floatingPopups.isEmpty
+                    )
+                ) { timeline in
+                    ZStack {
+                        Canvas { context, _ in
+                            let step = (vm.boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize)
+                            let cell = step - GameViewModel.boardGap
+
+                            for flash in vm.lineFlashes where vm.boardFrame.width > 0 {
+                                let rect: CGRect
+                                if flash.isRow {
+                                    let cy = vm.boardFrame.minY - rootFrame.minY + CGFloat(flash.index) * step + cell / 2
+                                    let h = max(4, cell * flash.thicknessScale)
+                                    rect = CGRect(x: vm.boardFrame.minX - rootFrame.minX, y: cy - h / 2, width: vm.boardFrame.width, height: h)
+                                } else {
+                                    let cx = vm.boardFrame.minX - rootFrame.minX + CGFloat(flash.index) * step + cell / 2
+                                    let w = max(4, cell * flash.thicknessScale)
+                                    rect = CGRect(x: cx - w / 2, y: vm.boardFrame.minY - rootFrame.minY, width: w, height: vm.boardFrame.height)
+                                }
+                                let path = Path(roundedRect: rect, cornerRadius: 8)
+                                context.opacity = flash.alpha * 0.55
+                                context.fill(path, with: .color(flash.color))
+
+                                let coreRect = rect.insetBy(dx: flash.isRow ? 0 : rect.width * 0.28, dy: flash.isRow ? rect.height * 0.28 : 0)
+                                context.opacity = flash.alpha * 0.92
+                                context.fill(Path(roundedRect: coreRect, cornerRadius: 6), with: .color(.white))
+                            }
+
+                            for p in vm.particles {
+                                let px = p.x - rootFrame.minX
+                                let py = p.y - rootFrame.minY
+                                var ctx = context
+                                ctx.translateBy(x: px, y: py)
+                                ctx.rotate(by: Angle(radians: p.rotation))
+
+                                // Soft outer glow
+                                ctx.opacity = p.alpha * 0.28
+                                let glowRect = CGRect(x: -p.size * 1.1, y: -p.size * 1.1, width: p.size * 2.2, height: p.size * 2.2)
+                                ctx.fill(Path(ellipseIn: glowRect), with: .color(p.color))
+
+                                ctx.opacity = p.alpha
+                                switch p.kind {
+                                case .sparkle:
+                                    ctx.fill(sparklePath(radius: p.size * 0.95), with: .color(p.color))
+                                    ctx.fill(sparklePath(radius: p.size * 0.52), with: .color(.white))
+                                case .circle:
+                                    let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
+                                    ctx.fill(Path(ellipseIn: r), with: .color(p.color))
+                                case .square:
+                                    let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
+                                    ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(p.color))
+                                }
+                            }
+                        }
+
+                        ForEach(vm.floatingPopups) { pop in
+                            Text(pop.text)
+                                .font(.system(size: 26, weight: .black, design: .rounded))
+                                .foregroundStyle(
+                                    LinearGradient(colors: [.white, pop.color], startPoint: .top, endPoint: .bottom)
+                                )
+                                .shadow(color: pop.color.opacity(0.85), radius: 8)
+                                .shadow(color: .black.opacity(0.75), radius: 3, y: 2)
+                                .scaleEffect(pop.scale)
+                                .opacity(pop.alpha)
+                                .position(x: pop.x - rootFrame.minX, y: pop.y - rootFrame.minY)
                         }
                     }
-                    .onChange(of: timeline.date) { _ in vm.stepParticles() }
+                    .onChange(of: timeline.date) { _ in vm.stepEffects() }
                 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -734,16 +1021,36 @@ struct GameView: View {
                 if let banner = vm.floatBanner {
                     Text(banner)
                         .font(.system(size: 32, weight: .black, design: .rounded))
-                        .foregroundColor(Color(hex: 0xFFE047))
-                        .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
-                        .transition(.scale.combined(with: .opacity))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [.white, Color(hex: 0xFFE047), Color(hex: 0xFFA033)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: Color(hex: 0xFFE047).opacity(0.85), radius: 14)
+                        .shadow(color: .black.opacity(0.75), radius: 6, y: 4)
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .allowsHitTesting(false)
                 }
 
                 if vm.isGameOver { gameOverOverlay }
             }
-            .animation(.easeOut(duration: 0.18), value: vm.floatBanner)
+            .animation(.spring(response: 0.28, dampingFraction: 0.65), value: vm.floatBanner)
         }
+    }
+
+    private func sparklePath(radius: CGFloat) -> Path {
+        var path = Path()
+        let inner = radius * 0.28
+        for i in 0..<8 {
+            let angle = Double(i) * (.pi / 4.0)
+            let r = (i % 2 == 0) ? radius : inner
+            let pt = CGPoint(x: cos(angle) * Double(r), y: sin(angle) * Double(r))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        return path
     }
 
     @ViewBuilder
@@ -759,8 +1066,8 @@ struct GameView: View {
                 BlockTileView(color: ghostColor, cornerRadius: 6, isGhost: true, isHighlighted: isHighlighted)
             }
         }
-        .scaleEffect(isClearing ? 0.25 : 1.0)
-        .opacity(isClearing ? 0.1 : 1.0)
+        .scaleEffect(isClearing ? 0.22 : 1.0)
+        .opacity(isClearing ? 0.08 : 1.0)
         .animation(.easeOut(duration: 0.2), value: isClearing)
     }
 
@@ -771,7 +1078,7 @@ struct GameView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.white.opacity(0.05))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
             if let piece, !isDragging {
                 let miniSize: CGFloat = max(piece.rows, piece.cols) >= 4 ? 13 : 16
                 VStack(spacing: 2) {
@@ -787,8 +1094,11 @@ struct GameView: View {
                         }
                     }
                 }
+                .id("\(slot)-\(vm.trayGeneration)")
+                .transition(.scale(scale: 0.45).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.36, dampingFraction: 0.68), value: vm.trayGeneration)
         .contentShape(Rectangle())
         .highPriorityGesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -811,6 +1121,7 @@ struct GameView: View {
                 }
             }
         }
+        .shadow(color: piece.color.flatColor.opacity(0.45), radius: 14, y: 6)
         .shadow(color: .black.opacity(0.45), radius: 12, y: 10)
     }
 
