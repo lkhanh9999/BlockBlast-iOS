@@ -15,6 +15,111 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Generate App Icon (1024x1024)
+        run: |
+          mkdir -p Sources/Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > Sources/Assets.xcassets/Contents.json
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+          cat << 'EOF' > Sources/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "icon.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+          if [ ! -f Sources/Assets.xcassets/AppIcon.appiconset/icon.png ]; then
+          python3 - << 'EOF'
+          import struct, zlib
+
+          W = H = 1024
+
+          def lerp(a, b, t):
+              return int(a + (b - a) * max(0.0, min(1.0, t)))
+
+          def in_rounded_rect(x, y, x0, y0, x1, y1, r):
+              if x < x0 or x >= x1 or y < y0 or y >= y1:
+                  return False
+              cx = max(x0 + r, min(x, x1 - r - 1))
+              cy = max(y0 + r, min(y, y1 - r - 1))
+              return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+
+          BLOCKS = {
+              (0, 0): ((255, 94, 108), (217, 38, 56)),
+              (0, 1): ((255, 160, 51), (230, 106, 0)),
+              (1, 0): ((50, 215, 255), (0, 149, 204)),
+              (1, 1): ((255, 224, 71), (224, 168, 0)),
+              (1, 2): ((76, 217, 100), (30, 158, 53)),
+              (2, 0): ((192, 108, 255), (132, 41, 214)),
+              (2, 1): ((76, 217, 100), (30, 158, 53)),
+              (2, 2): ((75, 139, 255), (28, 84, 212)),
+          }
+
+          BOARD_X0, BOARD_Y0, BOARD_X1, BOARD_Y1 = 137, 137, 887, 887
+          PAD, GAP, CELL = 44, 22, 206
+
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              bg_t = y / (H - 1)
+              bg_r = lerp(0x1A, 0x0C, bg_t)
+              bg_g = lerp(0x2D, 0x16, bg_t)
+              bg_b = lerp(0x5A, 0x2D, bg_t)
+
+              for x in range(W):
+                  r, g, b = bg_r, bg_g, bg_b
+                  if in_rounded_rect(x, y, BOARD_X0, BOARD_Y0, BOARD_X1, BOARD_Y1, 68):
+                      r, g, b = 0x0B, 0x13, 0x26
+                      gx = x - (BOARD_X0 + PAD)
+                      gy = y - (BOARD_Y0 + PAD)
+                      if 0 <= gx < 3 * CELL + 2 * GAP and 0 <= gy < 3 * CELL + 2 * GAP:
+                          col, rx = divmod(gx, CELL + GAP)
+                          row_i, ry = divmod(gy, CELL + GAP)
+                          if rx < CELL and ry < CELL and in_rounded_rect(rx, ry, 0, 0, CELL, CELL, 34):
+                              if (row_i, col) in BLOCKS:
+                                  c1, c2 = BLOCKS[(row_i, col)]
+                                  gt = (rx + ry) / (2.0 * CELL)
+                                  r = lerp(c1[0], c2[0], gt)
+                                  g = lerp(c1[1], c2[1], gt)
+                                  b = lerp(c1[2], c2[2], gt)
+                                  if not in_rounded_rect(rx, ry, 10, 10, CELL - 10, CELL - 10, 26):
+                                      if rx + ry < CELL:
+                                          r, g, b = lerp(r, 255, 0.35), lerp(g, 255, 0.35), lerp(b, 255, 0.35)
+                                      else:
+                                          r, g, b = lerp(r, 0, 0.28), lerp(g, 0, 0.28), lerp(b, 0, 0.28)
+                              else:
+                                  r, g, b = 0x17, 0x25, 0x46
+                  row.extend((r, g, b))
+              rows.append(bytes(row))
+
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+          ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
+          idat = zlib.compress(b"".join(rows), 6)
+
+          with open("Sources/Assets.xcassets/AppIcon.appiconset/icon.png", "wb") as f:
+              f.write(b"\x89PNG\r\n\x1a\n")
+              f.write(chunk(b"IHDR", ihdr))
+              f.write(chunk(b"IDAT", idat))
+              f.write(chunk(b"IEND", b""))
+          EOF
+          fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
