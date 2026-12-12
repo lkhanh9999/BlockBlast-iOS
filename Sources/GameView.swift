@@ -67,46 +67,131 @@ struct SavedState: Codable {
 final class SoundEngine {
     static let shared = SoundEngine()
     private var players: [AVAudioPlayer] = []
+    private let sampleRate = 22050
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.ambient, options: .mixWithOthers)
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    func playTone(freq: Double, duration: Double, volume: Float = 0.25, delay: TimeInterval = 0) {
-        let data = makeWavData(freq: freq, duration: duration)
-        guard let player = try? AVAudioPlayer(data: data) else { return }
-        player.volume = volume
-        player.prepareToPlay()
-        players.removeAll { !$0.isPlaying }
-        players.append(player)
-        if delay > 0 {
-            player.play(atTime: player.deviceCurrentTime + delay)
-        } else {
-            player.play()
-        }
+    func pickup() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.08))
+        mixSweep(into: &buf, startTime: 0, duration: 0.065, startFreq: 340, endFreq: 760, volume: 0.28, harmonic: 0.2)
+        playBuffer(buf)
     }
 
-    func pickup() { playTone(freq: 520, duration: 0.05, volume: 0.15) }
-    func place() { playTone(freq: 240, duration: 0.07, volume: 0.25) }
+    func place() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.10))
+        mixSweep(into: &buf, startTime: 0, duration: 0.085, startFreq: 290, endFreq: 135, volume: 0.42, harmonic: 0.3)
+        mixSweep(into: &buf, startTime: 0, duration: 0.018, startFreq: 950, endFreq: 320, volume: 0.16, harmonic: 0.0)
+        playBuffer(buf)
+    }
+
+    func invalidDrop() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.20))
+        mixSweep(into: &buf, startTime: 0.00, duration: 0.08, startFreq: 210, endFreq: 155, volume: 0.24, harmonic: 0.15)
+        mixSweep(into: &buf, startTime: 0.07, duration: 0.10, startFreq: 165, endFreq: 115, volume: 0.22, harmonic: 0.15)
+        playBuffer(buf)
+    }
 
     func clear(level: Int) {
-        let base = 440.0 + Double(min(level, 5)) * 55.0
-        playTone(freq: base, duration: 0.11, volume: 0.22, delay: 0)
-        playTone(freq: base * 1.25, duration: 0.12, volume: 0.22, delay: 0.05)
-        playTone(freq: base * 1.5, duration: 0.18, volume: 0.24, delay: 0.10)
+        let scale: [Double] = [523.25, 587.33, 659.25, 698.46, 783.99, 880.00]
+        let base = scale[min(max(level - 1, 0), scale.count - 1)]
+        let ratios: [Double] = level >= 2 ? [1.0, 1.25, 1.5, 2.0] : [1.0, 1.25, 1.5]
+
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.45))
+        for (idx, ratio) in ratios.enumerated() {
+            let start = Double(idx) * 0.055
+            let freq = base * ratio
+            mixSweep(into: &buf, startTime: start, duration: 0.18, startFreq: freq, endFreq: freq * 1.01, volume: 0.24, harmonic: 0.35)
+        }
+        playBuffer(buf)
+    }
+
+    func traySpawn() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.22))
+        let notes: [Double] = [523.25, 659.25, 783.99]
+        for (i, freq) in notes.enumerated() {
+            mixSweep(into: &buf, startTime: Double(i) * 0.045, duration: 0.06, startFreq: freq * 0.92, endFreq: freq, volume: 0.16, harmonic: 0.2)
+        }
+        playBuffer(buf)
+    }
+
+    func newRecord() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.65))
+        let notes: [(Double, Double, Double)] = [
+            (0.00, 0.11, 523.25),
+            (0.09, 0.11, 659.25),
+            (0.18, 0.11, 783.99),
+            (0.27, 0.32, 1046.50)
+        ]
+        for (start, dur, freq) in notes {
+            mixSweep(into: &buf, startTime: start, duration: dur, startFreq: freq, endFreq: freq, volume: 0.26, harmonic: 0.35)
+        }
+        playBuffer(buf)
+    }
+
+    func buttonTap() {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.05))
+        mixSweep(into: &buf, startTime: 0, duration: 0.035, startFreq: 700, endFreq: 980, volume: 0.16, harmonic: 0.1)
+        playBuffer(buf)
     }
 
     func gameOver() {
-        playTone(freq: 300, duration: 0.18, volume: 0.2, delay: 0)
-        playTone(freq: 210, duration: 0.26, volume: 0.2, delay: 0.16)
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.95))
+        let wahs: [(Double, Double, Double, Double)] = [
+            (0.00, 0.16, 349.23, 329.63),
+            (0.17, 0.16, 329.63, 311.13),
+            (0.34, 0.16, 311.13, 293.66),
+            (0.51, 0.40, 293.66, 210.00)
+        ]
+        for (start, dur, f1, f2) in wahs {
+            mixSweep(into: &buf, startTime: start, duration: dur, startFreq: f1, endFreq: f2, volume: 0.25, harmonic: 0.25)
+        }
+        playBuffer(buf)
     }
 
-    private func makeWavData(freq: Double, duration: Double) -> Data {
-        let sampleRate = 22050
-        let numSamples = max(1, Int(Double(sampleRate) * duration))
-        var data = Data()
+    private func mixSweep(
+        into buffer: inout [Double],
+        startTime: Double,
+        duration: Double,
+        startFreq: Double,
+        endFreq: Double,
+        volume: Double,
+        harmonic: Double
+    ) {
+        let startIdx = Int(startTime * Double(sampleRate))
+        let count = max(1, Int(duration * Double(sampleRate)))
+        let attackSamples = max(1, Int(0.004 * Double(sampleRate)))
+        var phase = 0.0
 
+        for i in 0..<count {
+            let idx = startIdx + i
+            guard idx < buffer.count else { break }
+
+            let progress = Double(i) / Double(count)
+            let freq = startFreq + (endFreq - startFreq) * progress
+            phase += 2.0 * .pi * freq / Double(sampleRate)
+
+            let attack = min(1.0, Double(i) / Double(attackSamples))
+            let decay = pow(1.0 - progress, 1.6)
+            let wave = sin(phase) + harmonic * sin(phase * 2.0)
+
+            buffer[idx] += wave * attack * decay * volume
+        }
+    }
+
+    private func playBuffer(_ buffer: [Double]) {
+        let wavData = encodeWav(buffer)
+        guard let player = try? AVAudioPlayer(data: wavData) else { return }
+        player.prepareToPlay()
+        players.removeAll { !$0.isPlaying }
+        players.append(player)
+        player.play()
+    }
+
+    private func encodeWav(_ buffer: [Double]) -> Data {
+        var data = Data()
         func appendUInt32(_ val: UInt32) {
             var le = val.littleEndian
             withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
@@ -120,7 +205,7 @@ final class SoundEngine {
             withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
         }
 
-        let dataSize = UInt32(numSamples * 2)
+        let dataSize = UInt32(buffer.count * 2)
         data.append("RIFF".data(using: .ascii)!)
         appendUInt32(36 + dataSize)
         data.append("WAVE".data(using: .ascii)!)
@@ -135,12 +220,9 @@ final class SoundEngine {
         data.append("data".data(using: .ascii)!)
         appendUInt32(dataSize)
 
-        for i in 0..<numSamples {
-            let t = Double(i) / Double(sampleRate)
-            let envelope = pow(1.0 - (Double(i) / Double(numSamples)), 1.5)
-            let sample = sin(2.0 * .pi * freq * t) * envelope * 0.65
-            let intSample = Int16(max(-1.0, min(1.0, sample)) * Double(Int16.max))
-            appendInt16(intSample)
+        for sample in buffer {
+            let clamped = max(-1.0, min(1.0, sample))
+            appendInt16(Int16(clamped * Double(Int16.max)))
         }
         return data
     }
@@ -194,6 +276,7 @@ final class GameViewModel: ObservableObject {
 
     private var snapPos: GridPos? = nil
     private var movesWithoutClear: Int = 0
+    private var hasCelebratedBest: Bool = false
 
     private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
@@ -204,19 +287,27 @@ final class GameViewModel: ObservableObject {
     func toggleSound() {
         soundOn.toggle()
         UserDefaults.standard.set(soundOn, forKey: "bb_sound")
+        if soundOn { SoundEngine.shared.buttonTap() }
     }
 
-    func startNewGame() {
+    func startNewGame(userInitiated: Bool = false) {
         board = Array(repeating: Array(repeating: nil, count: Self.gridSize), count: Self.gridSize)
         score = 0
         combo = 0
         movesWithoutClear = 0
+        hasCelebratedBest = false
         isGameOver = false
         clearingCells.removeAll()
         ghostCells.removeAll()
         willClearCells.removeAll()
         spawnTray()
         saveState()
+        if userInitiated && soundOn {
+            SoundEngine.shared.buttonTap()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                SoundEngine.shared.traySpawn()
+            }
+        }
     }
 
     private func randomPiece() -> BlockPiece {
@@ -319,6 +410,7 @@ final class GameViewModel: ObservableObject {
     }
 
     func endDrag() {
+        let wasOnBoard = boardFrame.insetBy(dx: -16, dy: -16).contains(dragCenterGlobal)
         defer {
             draggingSlot = nil
             snapPos = nil
@@ -328,7 +420,10 @@ final class GameViewModel: ObservableObject {
         guard let slot = draggingSlot,
               let piece = tray[slot],
               let pos = snapPos,
-              canPlace(piece.shape, row: pos.r, col: pos.c) else { return }
+              canPlace(piece.shape, row: pos.r, col: pos.c) else {
+            if wasOnBoard && soundOn { SoundEngine.shared.invalidDrop() }
+            return
+        }
         placePiece(slot: slot, piece: piece, startR: pos.r, startC: pos.c)
     }
 
@@ -389,11 +484,29 @@ final class GameViewModel: ObservableObject {
             if movesWithoutClear >= 3 { combo = 0 }
         }
 
+        let previousBest = bestScore
         if score > bestScore {
             bestScore = score
             UserDefaults.standard.set(bestScore, forKey: "bb_best")
+            if previousBest > 0 && !hasCelebratedBest {
+                hasCelebratedBest = true
+                if soundOn {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        SoundEngine.shared.newRecord()
+                    }
+                }
+                if floatBanner == nil { showBanner("KỶ LỤC MỚI! 👑") }
+            }
         }
-        if tray.allSatisfy({ $0 == nil }) { spawnTray() }
+
+        if tray.allSatisfy({ $0 == nil }) {
+            spawnTray()
+            if soundOn {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    SoundEngine.shared.traySpawn()
+                }
+            }
+        }
         saveState()
 
         if checkGameOver() {
@@ -538,7 +651,7 @@ struct GameView: View {
                                     .background(Color.white.opacity(0.12))
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
-                            Button(action: { vm.startNewGame() }) {
+                            Button(action: { vm.startNewGame(userInitiated: true) }) {
                                 Image(systemName: "arrow.counterclockwise")
                                     .font(.system(size: 16, weight: .bold))
                                     .foregroundColor(.white)
@@ -715,7 +828,7 @@ struct GameView: View {
                 Text("👑 Kỷ lục: \(vm.bestScore)")
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundColor(Color(hex: 0xFFD54F))
-                Button(action: { vm.startNewGame() }) {
+                Button(action: { vm.startNewGame(userInitiated: true) }) {
                     Text("CHƠI LẠI")
                         .font(.system(size: 19, weight: .heavy, design: .rounded))
                         .foregroundColor(.white)
