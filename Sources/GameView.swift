@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import UIKit
+import QuartzCore
 
 enum BlockColor: Int, CaseIterable, Codable {
     case red = 0, orange, yellow, green, cyan, blue, purple
@@ -91,38 +92,111 @@ struct SavedState: Codable {
     let movesWithoutClear: Int
 }
 
+// MARK: - Pre-baked Low-Latency SoundEngine
+
 @MainActor
 final class SoundEngine {
     static let shared = SoundEngine()
-    private var players: [AVAudioPlayer] = []
+
+    private enum SoundKey: Hashable {
+        case pickup
+        case place
+        case invalidDrop
+        case traySpawn
+        case newRecord
+        case buttonTap
+        case gameOver
+        case clear(Int)
+    }
+
+    private var cachedPlayers: [SoundKey: AVAudioPlayer] = [:]
+    private var cachedWavData: [SoundKey: Data] = [:]
+    private var overflowPlayers: [AVAudioPlayer] = []
     private let sampleRate = 22050
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.ambient, options: .mixWithOthers)
         try? AVAudioSession.sharedInstance().setActive(true)
+        prebakeAllSounds()
     }
 
-    func pickup() {
-        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.08))
-        mixSweep(into: &buf, startTime: 0, duration: 0.065, startFreq: 340, endFreq: 760, volume: 0.28, harmonic: 0.2)
-        playBuffer(buf)
-    }
-
-    func place() {
-        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.10))
-        mixSweep(into: &buf, startTime: 0, duration: 0.085, startFreq: 290, endFreq: 135, volume: 0.42, harmonic: 0.3)
-        mixSweep(into: &buf, startTime: 0, duration: 0.018, startFreq: 950, endFreq: 320, volume: 0.16, harmonic: 0.0)
-        playBuffer(buf)
-    }
-
-    func invalidDrop() {
-        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.20))
-        mixSweep(into: &buf, startTime: 0.00, duration: 0.08, startFreq: 210, endFreq: 155, volume: 0.24, harmonic: 0.15)
-        mixSweep(into: &buf, startTime: 0.07, duration: 0.10, startFreq: 165, endFreq: 115, volume: 0.22, harmonic: 0.15)
-        playBuffer(buf)
-    }
+    func pickup() { play(.pickup) }
+    func place() { play(.place) }
+    func invalidDrop() { play(.invalidDrop) }
+    func traySpawn() { play(.traySpawn) }
+    func newRecord() { play(.newRecord) }
+    func buttonTap() { play(.buttonTap) }
+    func gameOver() { play(.gameOver) }
 
     func clear(level: Int) {
+        let clamped = min(max(level, 1), 8)
+        play(.clear(clamped))
+    }
+
+    private func play(_ key: SoundKey) {
+        if let player = cachedPlayers[key], !player.isPlaying {
+            player.currentTime = 0
+            player.play()
+            return
+        }
+        if let data = cachedWavData[key], let player = try? AVAudioPlayer(data: data) {
+            player.prepareToPlay()
+            overflowPlayers.removeAll { !$0.isPlaying }
+            overflowPlayers.append(player)
+            player.play()
+        }
+    }
+
+    private func prebakeAllSounds() {
+        let rate = sampleRate
+        DispatchQueue.global(qos: .userInitiated).async {
+            var encoded: [SoundKey: Data] = [:]
+
+            encoded[.pickup] = Self.makePickup(sampleRate: rate)
+            encoded[.place] = Self.makePlace(sampleRate: rate)
+            encoded[.invalidDrop] = Self.makeInvalidDrop(sampleRate: rate)
+            encoded[.traySpawn] = Self.makeTraySpawn(sampleRate: rate)
+            encoded[.newRecord] = Self.makeNewRecord(sampleRate: rate)
+            encoded[.buttonTap] = Self.makeButtonTap(sampleRate: rate)
+            encoded[.gameOver] = Self.makeGameOver(sampleRate: rate)
+            for lvl in 1...8 {
+                encoded[.clear(lvl)] = Self.makeClear(level: lvl, sampleRate: rate)
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.cachedWavData = encoded
+                for (key, data) in encoded {
+                    if let player = try? AVAudioPlayer(data: data) {
+                        player.prepareToPlay()
+                        self.cachedPlayers[key] = player
+                    }
+                }
+            }
+        }
+    }
+
+    nonisolated private static func makePickup(sampleRate: Int) -> Data {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.08))
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0, duration: 0.065, startFreq: 340, endFreq: 760, volume: 0.28, harmonic: 0.2)
+        return encodeWav(buf, sampleRate: sampleRate)
+    }
+
+    nonisolated private static func makePlace(sampleRate: Int) -> Data {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.10))
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0, duration: 0.085, startFreq: 290, endFreq: 135, volume: 0.42, harmonic: 0.3)
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0, duration: 0.018, startFreq: 950, endFreq: 320, volume: 0.16, harmonic: 0.0)
+        return encodeWav(buf, sampleRate: sampleRate)
+    }
+
+    nonisolated private static func makeInvalidDrop(sampleRate: Int) -> Data {
+        var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.20))
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0.00, duration: 0.08, startFreq: 210, endFreq: 155, volume: 0.24, harmonic: 0.15)
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0.07, duration: 0.10, startFreq: 165, endFreq: 115, volume: 0.22, harmonic: 0.15)
+        return encodeWav(buf, sampleRate: sampleRate)
+    }
+
+    nonisolated private static func makeClear(level: Int, sampleRate: Int) -> Data {
         let scale: [Double] = [523.25, 587.33, 659.25, 698.46, 783.99, 880.00]
         let base = scale[min(max(level - 1, 0), scale.count - 1)]
         let ratios: [Double] = level >= 2 ? [1.0, 1.25, 1.5, 2.0] : [1.0, 1.25, 1.5]
@@ -131,21 +205,21 @@ final class SoundEngine {
         for (idx, ratio) in ratios.enumerated() {
             let start = Double(idx) * 0.055
             let freq = base * ratio
-            mixSweep(into: &buf, startTime: start, duration: 0.18, startFreq: freq, endFreq: freq * 1.01, volume: 0.24, harmonic: 0.35)
+            mixSweep(into: &buf, sampleRate: sampleRate, startTime: start, duration: 0.18, startFreq: freq, endFreq: freq * 1.01, volume: 0.24, harmonic: 0.35)
         }
-        playBuffer(buf)
+        return encodeWav(buf, sampleRate: sampleRate)
     }
 
-    func traySpawn() {
+    nonisolated private static func makeTraySpawn(sampleRate: Int) -> Data {
         var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.22))
         let notes: [Double] = [523.25, 659.25, 783.99]
         for (i, freq) in notes.enumerated() {
-            mixSweep(into: &buf, startTime: Double(i) * 0.045, duration: 0.06, startFreq: freq * 0.92, endFreq: freq, volume: 0.16, harmonic: 0.2)
+            mixSweep(into: &buf, sampleRate: sampleRate, startTime: Double(i) * 0.045, duration: 0.06, startFreq: freq * 0.92, endFreq: freq, volume: 0.16, harmonic: 0.2)
         }
-        playBuffer(buf)
+        return encodeWav(buf, sampleRate: sampleRate)
     }
 
-    func newRecord() {
+    nonisolated private static func makeNewRecord(sampleRate: Int) -> Data {
         var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.65))
         let notes: [(Double, Double, Double)] = [
             (0.00, 0.11, 523.25),
@@ -154,18 +228,18 @@ final class SoundEngine {
             (0.27, 0.32, 1046.50)
         ]
         for (start, dur, freq) in notes {
-            mixSweep(into: &buf, startTime: start, duration: dur, startFreq: freq, endFreq: freq, volume: 0.26, harmonic: 0.35)
+            mixSweep(into: &buf, sampleRate: sampleRate, startTime: start, duration: dur, startFreq: freq, endFreq: freq, volume: 0.26, harmonic: 0.35)
         }
-        playBuffer(buf)
+        return encodeWav(buf, sampleRate: sampleRate)
     }
 
-    func buttonTap() {
+    nonisolated private static func makeButtonTap(sampleRate: Int) -> Data {
         var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.05))
-        mixSweep(into: &buf, startTime: 0, duration: 0.035, startFreq: 700, endFreq: 980, volume: 0.16, harmonic: 0.1)
-        playBuffer(buf)
+        mixSweep(into: &buf, sampleRate: sampleRate, startTime: 0, duration: 0.035, startFreq: 700, endFreq: 980, volume: 0.16, harmonic: 0.1)
+        return encodeWav(buf, sampleRate: sampleRate)
     }
 
-    func gameOver() {
+    nonisolated private static func makeGameOver(sampleRate: Int) -> Data {
         var buf = [Double](repeating: 0, count: Int(Double(sampleRate) * 0.95))
         let wahs: [(Double, Double, Double, Double)] = [
             (0.00, 0.16, 349.23, 329.63),
@@ -174,13 +248,14 @@ final class SoundEngine {
             (0.51, 0.40, 293.66, 210.00)
         ]
         for (start, dur, f1, f2) in wahs {
-            mixSweep(into: &buf, startTime: start, duration: dur, startFreq: f1, endFreq: f2, volume: 0.25, harmonic: 0.25)
+            mixSweep(into: &buf, sampleRate: sampleRate, startTime: start, duration: dur, startFreq: f1, endFreq: f2, volume: 0.25, harmonic: 0.25)
         }
-        playBuffer(buf)
+        return encodeWav(buf, sampleRate: sampleRate)
     }
 
-    private func mixSweep(
+    nonisolated private static func mixSweep(
         into buffer: inout [Double],
+        sampleRate: Int,
         startTime: Double,
         duration: Double,
         startFreq: Double,
@@ -209,17 +284,8 @@ final class SoundEngine {
         }
     }
 
-    private func playBuffer(_ buffer: [Double]) {
-        let wavData = encodeWav(buffer)
-        guard let player = try? AVAudioPlayer(data: wavData) else { return }
-        player.prepareToPlay()
-        players.removeAll { !$0.isPlaying }
-        players.append(player)
-        player.play()
-    }
-
-    private func encodeWav(_ buffer: [Double]) -> Data {
-        var data = Data()
+    nonisolated private static func encodeWav(_ buffer: [Double], sampleRate: Int) -> Data {
+        var data = Data(capacity: 44 + buffer.count * 2)
         func appendUInt32(_ val: UInt32) {
             var le = val.littleEndian
             withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
@@ -255,6 +321,212 @@ final class SoundEngine {
         return data
     }
 }
+
+// MARK: - Isolated 60-120fps Drag Overlay State
+
+@MainActor
+final class DragOverlayController: ObservableObject {
+    @Published var piece: BlockPiece? = nil
+    @Published var fingerLocal: CGPoint = .zero
+    @Published var liftOffset: CGFloat = 0
+    @Published var pickupScale: CGFloat = 1.0
+
+    var activeSlot: Int? = nil
+    private var returnToken: UUID? = nil
+
+    func beginDrag(slot: Int, piece: BlockPiece, fingerLocal: CGPoint, miniScale: CGFloat) {
+        returnToken = nil
+        activeSlot = slot
+        self.piece = piece
+        self.fingerLocal = fingerLocal
+        self.liftOffset = 0
+        self.pickupScale = miniScale
+
+        withAnimation(.spring(response: 0.14, dampingFraction: 0.80)) {
+            self.liftOffset = GameViewModel.fingerOffsetY
+            self.pickupScale = 1.0
+        }
+    }
+
+    func updateFinger(local: CGPoint) {
+        fingerLocal = local
+    }
+
+    func clearImmediately() {
+        returnToken = nil
+        activeSlot = nil
+        piece = nil
+        liftOffset = 0
+        pickupScale = 1.0
+    }
+
+    func snapBack(to targetLocal: CGPoint, miniScale: CGFloat, onComplete: @escaping () -> Void) {
+        let token = UUID()
+        returnToken = token
+        activeSlot = nil
+
+        withAnimation(.spring(response: 0.19, dampingFraction: 0.84)) {
+            self.fingerLocal = targetLocal
+            self.liftOffset = 0
+            self.pickupScale = miniScale
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) { [weak self] in
+            guard let self, self.returnToken == token else { return }
+            self.piece = nil
+            self.returnToken = nil
+            onComplete()
+        }
+    }
+}
+
+// MARK: - Isolated 60-120fps CADisplayLink Effects Controller
+
+@MainActor
+private final class DisplayLinkProxy: NSObject {
+    weak var owner: EffectsController?
+    @objc func tick(_ link: CADisplayLink) {
+        owner?.handleDisplayLink(link)
+    }
+}
+
+@MainActor
+final class EffectsController: ObservableObject {
+    @Published var particles: [Particle] = []
+    @Published var lineFlashes: [LineFlash] = []
+    @Published var floatingPopups: [FloatingPopup] = []
+
+    private var displayLink: CADisplayLink?
+    private let proxy = DisplayLinkProxy()
+
+    init() {
+        proxy.owner = self
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    func clearAll() {
+        particles.removeAll()
+        lineFlashes.removeAll()
+        floatingPopups.removeAll()
+        displayLink?.isPaused = true
+    }
+
+    func addLineFlash(_ flash: LineFlash) {
+        lineFlashes.append(flash)
+        resumeDisplayLink()
+    }
+
+    func addFloatingPopup(_ popup: FloatingPopup) {
+        floatingPopups.append(popup)
+        resumeDisplayLink()
+    }
+
+    func spawnBurst(at center: CGPoint, color: Color, count: Int = 6) {
+        let kinds: [ParticleKind] = [.sparkle, .circle, .square]
+        for i in 0..<count {
+            let angle = Double.random(in: 0..<(2 * .pi))
+            let speed = CGFloat.random(in: 2.0...6.2)
+            particles.append(Particle(
+                x: center.x,
+                y: center.y,
+                vx: cos(angle) * speed,
+                vy: sin(angle) * speed - 1.6,
+                size: CGFloat.random(in: 5...10),
+                alpha: 1.0,
+                rotation: Double.random(in: 0...(2 * .pi)),
+                vr: Double.random(in: -0.22...0.22),
+                color: i == 0 ? .white : color,
+                kind: kinds[i % kinds.count]
+            ))
+        }
+        resumeDisplayLink()
+    }
+
+    func spawnCelebrationSparkles(in boardFrame: CGRect) {
+        guard boardFrame.width > 0 else { return }
+        let goldPalette: [Color] = [Color(hex: 0xFFE047), Color(hex: 0x4EF2FF), Color(hex: 0xFF5E6C), .white]
+        for _ in 0..<28 {
+            let rx = CGFloat.random(in: boardFrame.minX...boardFrame.maxX)
+            let ry = CGFloat.random(in: (boardFrame.minY - 30)...(boardFrame.minY + boardFrame.height * 0.45))
+            let angle = Double.random(in: 0..<(2 * .pi))
+            let speed = CGFloat.random(in: 1.8...5.8)
+            particles.append(Particle(
+                x: rx,
+                y: ry,
+                vx: cos(angle) * speed,
+                vy: sin(angle) * speed - 2.4,
+                size: CGFloat.random(in: 6...12),
+                alpha: 1.0,
+                rotation: Double.random(in: 0...(2 * .pi)),
+                vr: Double.random(in: -0.25...0.25),
+                color: goldPalette.randomElement() ?? .yellow,
+                kind: .sparkle
+            ))
+        }
+        resumeDisplayLink()
+    }
+
+    private func resumeDisplayLink() {
+        displayLink?.isPaused = false
+    }
+
+    fileprivate func handleDisplayLink(_ link: CADisplayLink) {
+        let rawDt = link.targetTimestamp - link.timestamp
+        let dt = min(max(rawDt, 1.0 / 240.0), 1.0 / 30.0)
+        let step = CGFloat(dt * 60.0)
+        let dStep = Double(step)
+
+        if !particles.isEmpty {
+            let vxDrag = pow(0.985, step)
+            let alphaDecay = pow(0.93, dStep)
+            for i in particles.indices {
+                particles[i].x += particles[i].vx * step
+                particles[i].y += particles[i].vy * step
+                particles[i].vy += 0.20 * step
+                particles[i].vx *= vxDrag
+                particles[i].rotation += particles[i].vr * dStep
+                particles[i].alpha *= alphaDecay
+            }
+            particles.removeAll { $0.alpha < 0.04 }
+        }
+
+        if !lineFlashes.isEmpty {
+            let alphaDecay = pow(0.85, dStep)
+            let scaleDecay = pow(0.95, step)
+            for i in lineFlashes.indices {
+                lineFlashes[i].alpha *= alphaDecay
+                lineFlashes[i].thicknessScale *= scaleDecay
+            }
+            lineFlashes.removeAll { $0.alpha < 0.03 }
+        }
+
+        if !floatingPopups.isEmpty {
+            let alphaDecay = pow(0.95, dStep)
+            for i in floatingPopups.indices {
+                floatingPopups[i].y -= 1.3 * step
+                floatingPopups[i].alpha *= alphaDecay
+                floatingPopups[i].scale = min(1.18, floatingPopups[i].scale + 0.025 * step)
+            }
+            floatingPopups.removeAll { $0.alpha < 0.04 }
+        }
+
+        if particles.isEmpty && lineFlashes.isEmpty && floatingPopups.isEmpty {
+            displayLink?.isPaused = true
+        }
+    }
+}
+
+// MARK: - GameViewModel (Only updates on cell snap / placement / game state)
 
 @MainActor
 final class GameViewModel: ObservableObject {
@@ -294,19 +566,20 @@ final class GameViewModel: ObservableObject {
     @Published var isGameOver: Bool = false
 
     @Published var boardFrame: CGRect = .zero
-    @Published var draggingSlot: Int? = nil
-    @Published var dragCenterGlobal: CGPoint = .zero
+    @Published var hiddenTraySlot: Int? = nil
     @Published var ghostCells: [GridPos: BlockColor] = [:]
     @Published var willClearCells: Set<GridPos> = []
-    @Published var clearingCells: Set<GridPos> = []
-    @Published var particles: [Particle] = []
-    @Published var lineFlashes: [LineFlash] = []
-    @Published var floatingPopups: [FloatingPopup] = []
+    @Published var clearingTiles: [GridPos: BlockColor] = [:]
     @Published var floatBanner: String? = nil
-    @Published var boardShakeX: CGFloat = 0
+    @Published var boardShakeTrigger: CGFloat = 0
     @Published var trayGeneration: Int = 0
 
+    let dragController = DragOverlayController()
+    let effectsController = EffectsController()
+
+    private var traySlotFrames: [Int: CGRect] = [:]
     private var snapPos: GridPos? = nil
+    private var lastDragCenterGlobal: CGPoint = .zero
     private var movesWithoutClear: Int = 0
     private var hasCelebratedBest: Bool = false
 
@@ -314,7 +587,28 @@ final class GameViewModel: ObservableObject {
     private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
     private let notifyHaptic = UINotificationFeedbackGenerator()
 
-    init() { loadOrNewGame() }
+    var cellSize: CGFloat {
+        guard boardFrame.width > 0 else { return 38 }
+        return (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize) - Self.boardGap
+    }
+
+    init() {
+        loadOrNewGame()
+        lightHaptic.prepare()
+        mediumHaptic.prepare()
+    }
+
+    func updateBoardFrame(_ frame: CGRect) {
+        if frame.width > 0, boardFrame != frame {
+            boardFrame = frame
+        }
+    }
+
+    func updateTraySlotFrame(slot: Int, frame: CGRect) {
+        if frame.width > 0 {
+            traySlotFrames[slot] = frame
+        }
+    }
 
     func toggleSound() {
         soundOn.toggle()
@@ -329,13 +623,16 @@ final class GameViewModel: ObservableObject {
         movesWithoutClear = 0
         hasCelebratedBest = false
         isGameOver = false
-        clearingCells.removeAll()
+        hiddenTraySlot = nil
+        snapPos = nil
+        dragController.clearImmediately()
+        effectsController.clearAll()
+        clearingTiles.removeAll()
         ghostCells.removeAll()
         willClearCells.removeAll()
-        lineFlashes.removeAll()
-        floatingPopups.removeAll()
         spawnTray()
         saveState()
+
         if userInitiated && soundOn {
             SoundEngine.shared.buttonTap()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -400,23 +697,42 @@ final class GameViewModel: ObservableObject {
         return (fullRows, fullCols)
     }
 
-    func beginOrUpdateDrag(slot: Int, globalLocation: CGPoint) {
+    private func miniScale(for piece: BlockPiece) -> CGFloat {
+        let miniSize: CGFloat = max(piece.rows, piece.cols) >= 4 ? 13 : 16
+        let miniStep = miniSize + 2
+        let fullStep = cellSize + Self.boardGap
+        return fullStep > 0 ? miniStep / fullStep : 0.4
+    }
+
+    func handleDragChanged(slot: Int, globalLocation: CGPoint, rootFrame: CGRect) {
         guard let piece = tray[slot], boardFrame.width > 0 else { return }
-        if draggingSlot != slot {
-            draggingSlot = slot
-            lightHaptic.prepare()
+
+        let fingerLocal = CGPoint(x: globalLocation.x - rootFrame.minX, y: globalLocation.y - rootFrame.minY)
+
+        if dragController.activeSlot != slot {
+            hiddenTraySlot = slot
+            snapPos = nil
+            dragController.beginDrag(
+                slot: slot,
+                piece: piece,
+                fingerLocal: fingerLocal,
+                miniScale: miniScale(for: piece)
+            )
             lightHaptic.impactOccurred()
+            lightHaptic.prepare()
             if soundOn { SoundEngine.shared.pickup() }
+        } else {
+            dragController.updateFinger(local: fingerLocal)
         }
 
         let cellStep = (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize)
         let pieceW = CGFloat(piece.cols) * cellStep - Self.boardGap
         let pieceH = CGFloat(piece.rows) * cellStep - Self.boardGap
-        let center = CGPoint(x: globalLocation.x, y: globalLocation.y - Self.fingerOffsetY)
-        dragCenterGlobal = center
+        let centerGlobal = CGPoint(x: globalLocation.x, y: globalLocation.y - Self.fingerOffsetY)
+        lastDragCenterGlobal = centerGlobal
 
-        let left = center.x - pieceW / 2
-        let top = center.y - pieceH / 2
+        let left = centerGlobal.x - pieceW / 2
+        let top = centerGlobal.y - pieceH / 2
         let col = Int(round((left - boardFrame.minX) / cellStep))
         let row = Int(round((top - boardFrame.minY) / cellStep))
         let pos = GridPos(r: row, c: col)
@@ -439,27 +755,49 @@ final class GameViewModel: ObservableObject {
             for c in clears.cols { for r in 0..<Self.gridSize { highlight.insert(GridPos(r: r, c: c)) } }
             willClearCells = highlight
         } else {
-            ghostCells = [:]
-            willClearCells = []
+            if !ghostCells.isEmpty { ghostCells = [:] }
+            if !willClearCells.isEmpty { willClearCells = [] }
         }
     }
 
-    func endDrag() {
-        let wasOnBoard = boardFrame.insetBy(dx: -16, dy: -16).contains(dragCenterGlobal)
-        defer {
-            draggingSlot = nil
+    func handleDragEnded(rootFrame: CGRect) {
+        guard let slot = dragController.activeSlot,
+              let piece = tray[slot] else {
+            dragController.clearImmediately()
+            hiddenTraySlot = nil
             snapPos = nil
             ghostCells = [:]
             willClearCells = []
-        }
-        guard let slot = draggingSlot,
-              let piece = tray[slot],
-              let pos = snapPos,
-              canPlace(piece.shape, row: pos.r, col: pos.c) else {
-            if wasOnBoard && soundOn { SoundEngine.shared.invalidDrop() }
             return
         }
-        placePiece(slot: slot, piece: piece, startR: pos.r, startC: pos.c)
+
+        let currentSnap = snapPos
+        let wasOnBoard = boardFrame.insetBy(dx: -16, dy: -16).contains(lastDragCenterGlobal)
+
+        snapPos = nil
+        ghostCells = [:]
+        willClearCells = []
+
+        if let pos = currentSnap, canPlace(piece.shape, row: pos.r, col: pos.c) {
+            dragController.clearImmediately()
+            hiddenTraySlot = nil
+            placePiece(slot: slot, piece: piece, startR: pos.r, startC: pos.c)
+        } else {
+            if wasOnBoard && soundOn {
+                SoundEngine.shared.invalidDrop()
+            }
+            if let slotFrame = traySlotFrames[slot] {
+                let targetLocal = CGPoint(x: slotFrame.midX - rootFrame.minX, y: slotFrame.midY - rootFrame.minY)
+                dragController.snapBack(to: targetLocal, miniScale: miniScale(for: piece)) { [weak self] in
+                    if self?.hiddenTraySlot == slot {
+                        self?.hiddenTraySlot = nil
+                    }
+                }
+            } else {
+                dragController.clearImmediately()
+                hiddenTraySlot = nil
+            }
+        }
     }
 
     private func placePiece(slot: Int, piece: BlockPiece, startR: Int, startC: Int) {
@@ -491,12 +829,13 @@ final class GameViewModel: ObservableObject {
             let cellSize = cellStep - Self.boardGap
 
             for r in fullRows {
-                lineFlashes.append(LineFlash(isRow: true, index: r, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
+                effectsController.addLineFlash(LineFlash(isRow: true, index: r, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
             }
             for c in fullCols {
-                lineFlashes.append(LineFlash(isRow: false, index: c, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
+                effectsController.addLineFlash(LineFlash(isRow: false, index: c, alpha: 1.0, thicknessScale: 1.15, color: piece.color.flatColor))
             }
 
+            var poppedColors: [GridPos: BlockColor] = [:]
             var sumX: CGFloat = 0
             var sumY: CGFloat = 0
             for p in toClear {
@@ -505,7 +844,8 @@ final class GameViewModel: ObservableObject {
                 sumX += cx
                 sumY += cy
                 if let col = board[p.r][p.c] {
-                    spawnBurst(at: CGPoint(x: cx, y: cy), color: col.flatColor, count: totalLines >= 2 ? 8 : 6)
+                    poppedColors[p] = col
+                    effectsController.spawnBurst(at: CGPoint(x: cx, y: cy), color: col.flatColor, count: totalLines >= 2 ? 8 : 6)
                 }
                 board[p.r][p.c] = nil
             }
@@ -514,13 +854,14 @@ final class GameViewModel: ObservableObject {
                 let avgX = sumX / CGFloat(toClear.count)
                 let avgY = sumY / CGFloat(toClear.count)
                 let popupColor = combo >= 2 ? Color(hex: 0x4EF2FF) : Color(hex: 0xFFE047)
-                floatingPopups.append(
+                effectsController.addFloatingPopup(
                     FloatingPopup(text: "+\(placedCount + bonus)", x: avgX, y: avgY, alpha: 1.0, scale: 0.85, color: popupColor)
                 )
             }
 
-            clearingCells = toClear
+            clearingTiles = poppedColors
             notifyHaptic.notificationOccurred(.success)
+            notifyHaptic.prepare()
             if soundOn { SoundEngine.shared.clear(level: combo + totalLines - 1) }
             if totalLines >= 2 || combo >= 2 { triggerBoardShake() }
 
@@ -531,10 +872,11 @@ final class GameViewModel: ObservableObject {
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                self?.clearingCells.removeAll()
+                self?.clearingTiles.removeAll()
             }
         } else {
             mediumHaptic.impactOccurred()
+            mediumHaptic.prepare()
             if soundOn { SoundEngine.shared.place() }
             movesWithoutClear += 1
             if movesWithoutClear >= 3 { combo = 0 }
@@ -546,7 +888,7 @@ final class GameViewModel: ObservableObject {
             UserDefaults.standard.set(bestScore, forKey: "bb_best")
             if previousBest > 0 && !hasCelebratedBest {
                 hasCelebratedBest = true
-                spawnCelebrationSparkles()
+                effectsController.spawnCelebrationSparkles(in: boardFrame)
                 if soundOn {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                         SoundEngine.shared.newRecord()
@@ -576,92 +918,21 @@ final class GameViewModel: ObservableObject {
     }
 
     private func triggerBoardShake() {
-        let offsets: [(TimeInterval, CGFloat)] = [(0.00, 6), (0.045, -5), (0.09, 3.5), (0.135, -2), (0.18, 0)]
-        for (delay, offset) in offsets {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                withAnimation(.linear(duration: 0.04)) {
-                    self?.boardShakeX = offset
-                }
-            }
+        withAnimation(.linear(duration: 0.24)) {
+            boardShakeTrigger += 1
         }
     }
 
     private func showBanner(_ text: String) {
-        floatBanner = text
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+            floatBanner = text
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) { [weak self] in
-            if self?.floatBanner == text { self?.floatBanner = nil }
-        }
-    }
-
-    private func spawnBurst(at center: CGPoint, color: Color, count: Int = 6) {
-        let kinds: [ParticleKind] = [.sparkle, .circle, .square]
-        for i in 0..<count {
-            let angle = Double.random(in: 0..<(2 * .pi))
-            let speed = CGFloat.random(in: 2.0...6.2)
-            particles.append(Particle(
-                x: center.x,
-                y: center.y,
-                vx: cos(angle) * speed,
-                vy: sin(angle) * speed - 1.6,
-                size: CGFloat.random(in: 5...10),
-                alpha: 1.0,
-                rotation: Double.random(in: 0...(2 * .pi)),
-                vr: Double.random(in: -0.22...0.22),
-                color: i == 0 ? .white : color,
-                kind: kinds[i % kinds.count]
-            ))
-        }
-    }
-
-    private func spawnCelebrationSparkles() {
-        guard boardFrame.width > 0 else { return }
-        let goldPalette: [Color] = [Color(hex: 0xFFE047), Color(hex: 0x4EF2FF), Color(hex: 0xFF5E6C), .white]
-        for _ in 0..<28 {
-            let rx = CGFloat.random(in: boardFrame.minX...boardFrame.maxX)
-            let ry = CGFloat.random(in: (boardFrame.minY - 30)...(boardFrame.minY + boardFrame.height * 0.45))
-            let angle = Double.random(in: 0..<(2 * .pi))
-            let speed = CGFloat.random(in: 1.8...5.8)
-            particles.append(Particle(
-                x: rx,
-                y: ry,
-                vx: cos(angle) * speed,
-                vy: sin(angle) * speed - 2.4,
-                size: CGFloat.random(in: 6...12),
-                alpha: 1.0,
-                rotation: Double.random(in: 0...(2 * .pi)),
-                vr: Double.random(in: -0.25...0.25),
-                color: goldPalette.randomElement() ?? .yellow,
-                kind: .sparkle
-            ))
-        }
-    }
-
-    func stepEffects() {
-        if !particles.isEmpty {
-            for i in particles.indices {
-                particles[i].x += particles[i].vx
-                particles[i].y += particles[i].vy
-                particles[i].vy += 0.20
-                particles[i].vx *= 0.985
-                particles[i].rotation += particles[i].vr
-                particles[i].alpha *= 0.93
+            if self?.floatBanner == text {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    self?.floatBanner = nil
+                }
             }
-            particles.removeAll { $0.alpha < 0.04 }
-        }
-        if !lineFlashes.isEmpty {
-            for i in lineFlashes.indices {
-                lineFlashes[i].alpha *= 0.85
-                lineFlashes[i].thicknessScale *= 0.95
-            }
-            lineFlashes.removeAll { $0.alpha < 0.03 }
-        }
-        if !floatingPopups.isEmpty {
-            for i in floatingPopups.indices {
-                floatingPopups[i].y -= 1.3
-                floatingPopups[i].alpha *= 0.95
-                floatingPopups[i].scale = min(1.18, floatingPopups[i].scale + 0.025)
-            }
-            floatingPopups.removeAll { $0.alpha < 0.04 }
         }
     }
 
@@ -689,9 +960,23 @@ final class GameViewModel: ObservableObject {
     }
 }
 
+// MARK: - Helpers & Geometry Effects
+
 struct BoardFrameKey: PreferenceKey {
     static var defaultValue: CGRect = .zero
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+}
+
+struct ShakeEffect: GeometryEffect {
+    var animatableData: CGFloat
+    var amplitude: CGFloat = 6
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let progress = animatableData.truncatingRemainder(dividingBy: 1)
+        let decay = 1.0 - progress
+        let translation = sin(progress * .pi * 6) * amplitude * decay
+        return ProjectionTransform(CGAffineTransform(translationX: translation, y: 0))
+    }
 }
 
 extension Color {
@@ -703,6 +988,8 @@ extension Color {
         )
     }
 }
+
+// MARK: - Lightweight Starfield Background (No dynamic blur shadows)
 
 struct StarSpec {
     let x: CGFloat
@@ -753,19 +1040,23 @@ struct StarfieldBackgroundView: View {
 
                 ForEach(0..<stars.count, id: \.self) { i in
                     let s = stars[i]
-                    Circle()
-                        .fill(s.color)
-                        .frame(width: s.size, height: s.size)
-                        .shadow(color: s.color.opacity(0.85), radius: s.size * 1.4)
-                        .opacity(twinkle ? 0.88 : 0.18)
-                        .scaleEffect(twinkle ? 1.25 : 0.75)
-                        .position(x: geo.size.width * s.x, y: geo.size.height * s.y)
-                        .animation(
-                            .easeInOut(duration: s.duration)
-                                .repeatForever(autoreverses: true)
-                                .delay(s.delay),
-                            value: twinkle
-                        )
+                    ZStack {
+                        Circle()
+                            .fill(s.color.opacity(0.26))
+                            .frame(width: s.size * 2.6, height: s.size * 2.6)
+                        Circle()
+                            .fill(s.color)
+                            .frame(width: s.size, height: s.size)
+                    }
+                    .opacity(twinkle ? 0.90 : 0.20)
+                    .scaleEffect(twinkle ? 1.22 : 0.78)
+                    .position(x: geo.size.width * s.x, y: geo.size.height * s.y)
+                    .animation(
+                        .easeInOut(duration: s.duration)
+                            .repeatForever(autoreverses: true)
+                            .delay(s.delay),
+                        value: twinkle
+                    )
                 }
             }
             .onAppear { twinkle = true }
@@ -773,6 +1064,8 @@ struct StarfieldBackgroundView: View {
         .ignoresSafeArea()
     }
 }
+
+// MARK: - Zero-GeometryReader BlockTileView
 
 struct BlockTileView: View {
     let color: BlockColor
@@ -784,18 +1077,19 @@ struct BlockTileView: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(color.gradient)
             .overlay(
-                GeometryReader { geo in
-                    RoundedRectangle(cornerRadius: max(2, cornerRadius - 2), style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [.white.opacity(isHighlighted ? 0.62 : 0.42), .white.opacity(0.0)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                RoundedRectangle(cornerRadius: max(2, cornerRadius - 2), style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(isHighlighted ? 0.62 : 0.42), location: 0.0),
+                                .init(color: .white.opacity(0.0), location: 0.44),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .frame(height: geo.size.height * 0.42)
-                        .padding(2)
-                }
+                    )
+                    .padding(2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -808,20 +1102,176 @@ struct BlockTileView: View {
                         lineWidth: isHighlighted ? 2.4 : 1.5
                     )
             )
-            .shadow(color: isHighlighted ? Color(hex: 0x4EF2FF).opacity(0.85) : .clear, radius: 8)
-            .shadow(color: isHighlighted ? .white.opacity(0.75) : .clear, radius: 4)
+            .overlay(
+                isHighlighted ?
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .stroke(Color(hex: 0x4EF2FF).opacity(0.85), lineWidth: 1.5)
+                        .shadow(color: Color(hex: 0x4EF2FF).opacity(0.8), radius: 6)
+                    : nil
+            )
             .opacity(isGhost ? 0.44 : 1.0)
             .scaleEffect(isGhost ? 0.94 : (isHighlighted ? 1.03 : 1.0))
     }
 }
 
+struct ClearingTileView: View {
+    let color: BlockColor
+    @State private var animateOut = false
+
+    var body: some View {
+        BlockTileView(color: color, cornerRadius: 6, isHighlighted: true)
+            .scaleEffect(animateOut ? 0.15 : 1.06)
+            .opacity(animateOut ? 0.0 : 1.0)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.20)) {
+                    animateOut = true
+                }
+            }
+    }
+}
+
+// MARK: - Isolated Floating Piece Overlay (Updates at 60-120fps without touching Board)
+
+struct FloatingPieceOverlay: View {
+    @ObservedObject var drag: DragOverlayController
+    let cellSize: CGFloat
+
+    private let shadowPad: CGFloat = 24
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let piece = drag.piece {
+                let gap = GameViewModel.boardGap
+                let pieceW = CGFloat(piece.cols) * (cellSize + gap) - gap
+                let pieceH = CGFloat(piece.rows) * (cellSize + gap) - gap
+                let halfW = pieceW / 2 + shadowPad
+                let halfH = pieceH / 2 + shadowPad
+
+                VStack(spacing: gap) {
+                    ForEach(0..<piece.rows, id: \.self) { r in
+                        HStack(spacing: gap) {
+                            ForEach(0..<piece.cols, id: \.self) { c in
+                                if piece.shape[r][c] == 1 {
+                                    BlockTileView(color: piece.color, cornerRadius: 6)
+                                        .frame(width: cellSize, height: cellSize)
+                                } else {
+                                    Color.clear.frame(width: cellSize, height: cellSize)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(shadowPad)
+                .shadow(color: piece.color.flatColor.opacity(0.40), radius: 10, y: 4)
+                .shadow(color: .black.opacity(0.40), radius: 8, y: 7)
+                .drawingGroup()
+                .scaleEffect(drag.pickupScale)
+                .offset(y: -drag.liftOffset)
+                .offset(x: drag.fingerLocal.x - halfW, y: drag.fingerLocal.y - halfH)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Isolated Effects Overlay (Updates at 60-120fps via CADisplayLink)
+
+struct EffectsOverlayView: View {
+    @ObservedObject var effects: EffectsController
+    let boardFrame: CGRect
+    let rootFrame: CGRect
+
+    var body: some View {
+        ZStack {
+            Canvas { context, _ in
+                let step = (boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize)
+                let cell = step - GameViewModel.boardGap
+
+                for flash in effects.lineFlashes where boardFrame.width > 0 {
+                    let rect: CGRect
+                    if flash.isRow {
+                        let cy = boardFrame.minY - rootFrame.minY + CGFloat(flash.index) * step + cell / 2
+                        let h = max(4, cell * flash.thicknessScale)
+                        rect = CGRect(x: boardFrame.minX - rootFrame.minX, y: cy - h / 2, width: boardFrame.width, height: h)
+                    } else {
+                        let cx = boardFrame.minX - rootFrame.minX + CGFloat(flash.index) * step + cell / 2
+                        let w = max(4, cell * flash.thicknessScale)
+                        rect = CGRect(x: cx - w / 2, y: boardFrame.minY - rootFrame.minY, width: w, height: boardFrame.height)
+                    }
+                    let path = Path(roundedRect: rect, cornerRadius: 8)
+                    context.opacity = flash.alpha * 0.55
+                    context.fill(path, with: .color(flash.color))
+
+                    let coreRect = rect.insetBy(
+                        dx: flash.isRow ? 0 : rect.width * 0.28,
+                        dy: flash.isRow ? rect.height * 0.28 : 0
+                    )
+                    context.opacity = flash.alpha * 0.92
+                    context.fill(Path(roundedRect: coreRect, cornerRadius: 6), with: .color(.white))
+                }
+
+                for p in effects.particles {
+                    let px = p.x - rootFrame.minX
+                    let py = p.y - rootFrame.minY
+                    var ctx = context
+                    ctx.translateBy(x: px, y: py)
+                    ctx.rotate(by: Angle(radians: p.rotation))
+
+                    ctx.opacity = p.alpha * 0.28
+                    let glowRect = CGRect(x: -p.size * 1.1, y: -p.size * 1.1, width: p.size * 2.2, height: p.size * 2.2)
+                    ctx.fill(Path(ellipseIn: glowRect), with: .color(p.color))
+
+                    ctx.opacity = p.alpha
+                    switch p.kind {
+                    case .sparkle:
+                        ctx.fill(sparklePath(radius: p.size * 0.95), with: .color(p.color))
+                        ctx.fill(sparklePath(radius: p.size * 0.52), with: .color(.white))
+                    case .circle:
+                        let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
+                        ctx.fill(Path(ellipseIn: r), with: .color(p.color))
+                    case .square:
+                        let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
+                        ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(p.color))
+                    }
+                }
+            }
+
+            ForEach(effects.floatingPopups) { pop in
+                Text(pop.text)
+                    .font(.system(size: 26, weight: .black, design: .rounded))
+                    .foregroundStyle(
+                        LinearGradient(colors: [.white, pop.color], startPoint: .top, endPoint: .bottom)
+                    )
+                    .shadow(color: pop.color.opacity(0.85), radius: 8)
+                    .shadow(color: .black.opacity(0.75), radius: 3, y: 2)
+                    .scaleEffect(pop.scale)
+                    .opacity(pop.alpha)
+                    .position(x: pop.x - rootFrame.minX, y: pop.y - rootFrame.minY)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private func sparklePath(radius: CGFloat) -> Path {
+        var path = Path()
+        let inner = radius * 0.28
+        for i in 0..<8 {
+            let angle = Double(i) * (.pi / 4.0)
+            let r = (i % 2 == 0) ? radius : inner
+            let pt = CGPoint(x: cos(angle) * Double(r), y: sin(angle) * Double(r))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+// MARK: - Main GameView
+
 struct GameView: View {
     @StateObject private var vm = GameViewModel()
-
-    private var cellSize: CGFloat {
-        guard vm.boardFrame.width > 0 else { return 38 }
-        return (vm.boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize) - GameViewModel.boardGap
-    }
 
     var body: some View {
         GeometryReader { rootGeo in
@@ -830,105 +1280,18 @@ struct GameView: View {
                 StarfieldBackgroundView()
 
                 VStack(spacing: 12) {
-                    HStack {
-                        HStack(spacing: 6) {
-                            Text("👑")
-                            Text("\(vm.bestScore)")
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                                .foregroundColor(Color(hex: 0xFFD54F))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.11))
-                        .overlay(Capsule().stroke(Color(hex: 0xFFD54F).opacity(0.28), lineWidth: 1))
-                        .clipShape(Capsule())
+                    headerView
 
-                        Spacer()
+                    scoreView
 
-                        HStack(spacing: 10) {
-                            Button(action: { vm.toggleSound() }) {
-                                Image(systemName: vm.soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: 40, height: 40)
-                                    .background(Color.white.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            Button(action: { vm.startNewGame(userInitiated: true) }) {
-                                Image(systemName: "arrow.counterclockwise")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: 40, height: 40)
-                                    .background(Color.white.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-
-                    VStack(spacing: 4) {
-                        Text("\(vm.score)")
-                            .font(.system(size: 48, weight: .black, design: .rounded))
-                            .foregroundStyle(
-                                LinearGradient(colors: [.white, Color(hex: 0xCFE8FF)], startPoint: .top, endPoint: .bottom)
-                            )
-                            .shadow(color: Color(hex: 0x4EF2FF).opacity(0.28), radius: 10, y: 2)
-                            .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
-
-                        Text(vm.combo >= 2 ? "🔥 COMBO x\(vm.combo)" : " ")
-                            .font(.system(size: 14, weight: .heavy, design: .rounded))
-                            .foregroundColor(Color(hex: 0x4EF2FF))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 3)
-                            .background(vm.combo >= 2 ? Color(hex: 0x4EF2FF).opacity(0.16) : Color.clear)
-                            .clipShape(Capsule())
-                            .shadow(color: Color(hex: 0x4EF2FF).opacity(vm.combo >= 2 ? 0.6 : 0), radius: 8)
-                            .opacity(vm.combo >= 2 ? 1 : 0)
-                    }
-
-                    VStack(spacing: GameViewModel.boardGap) {
-                        ForEach(0..<GameViewModel.gridSize, id: \.self) { r in
-                            HStack(spacing: GameViewModel.boardGap) {
-                                ForEach(0..<GameViewModel.gridSize, id: \.self) { c in
-                                    boardCellView(r: r, c: c)
-                                }
-                            }
-                        }
-                    }
-                    .background(GeometryReader { geo in
-                        let frame = geo.frame(in: .global)
-                        Color.clear
-                            .onAppear {
-                                DispatchQueue.main.async { vm.boardFrame = frame }
-                            }
-                            .preference(key: BoardFrameKey.self, value: frame)
-                    })
-                    .onPreferenceChange(BoardFrameKey.self) { newFrame in
-                        if newFrame.width > 0 { vm.boardFrame = newFrame }
-                    }
-                    .aspectRatio(1, contentMode: .fit)
-                    .padding(10)
-                    .background(Color(hex: 0x0B1326))
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [Color(hex: 0x4EF2FF).opacity(0.26), .white.opacity(0.06)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 2
-                            )
-                    )
-                    .shadow(color: Color(hex: 0x32D7FF).opacity(0.12), radius: 18)
-                    .shadow(color: .black.opacity(0.5), radius: 16, y: 8)
-                    .offset(x: vm.boardShakeX)
+                    boardView
 
                     Spacer(minLength: 4)
 
                     HStack(spacing: 10) {
-                        ForEach(0..<3, id: \.self) { slot in traySlotView(slot: slot) }
+                        ForEach(0..<3, id: \.self) { slot in
+                            traySlotView(slot: slot, rootFrame: rootFrame)
+                        }
                     }
                     .frame(height: 112)
                     .padding(.bottom, 8)
@@ -936,87 +1299,13 @@ struct GameView: View {
                 .padding(.horizontal, 16)
                 .frame(maxWidth: 440)
 
-                if let slot = vm.draggingSlot, let piece = vm.tray[slot] {
-                    floatingPieceView(piece: piece)
-                        .position(x: vm.dragCenterGlobal.x - rootFrame.minX, y: vm.dragCenterGlobal.y - rootFrame.minY)
-                        .allowsHitTesting(false)
-                }
+                FloatingPieceOverlay(drag: vm.dragController, cellSize: vm.cellSize)
 
-                TimelineView(
-                    .animation(
-                        minimumInterval: nil,
-                        paused: vm.particles.isEmpty && vm.lineFlashes.isEmpty && vm.floatingPopups.isEmpty
-                    )
-                ) { timeline in
-                    ZStack {
-                        Canvas { context, _ in
-                            let step = (vm.boardFrame.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize)
-                            let cell = step - GameViewModel.boardGap
-
-                            for flash in vm.lineFlashes where vm.boardFrame.width > 0 {
-                                let rect: CGRect
-                                if flash.isRow {
-                                    let cy = vm.boardFrame.minY - rootFrame.minY + CGFloat(flash.index) * step + cell / 2
-                                    let h = max(4, cell * flash.thicknessScale)
-                                    rect = CGRect(x: vm.boardFrame.minX - rootFrame.minX, y: cy - h / 2, width: vm.boardFrame.width, height: h)
-                                } else {
-                                    let cx = vm.boardFrame.minX - rootFrame.minX + CGFloat(flash.index) * step + cell / 2
-                                    let w = max(4, cell * flash.thicknessScale)
-                                    rect = CGRect(x: cx - w / 2, y: vm.boardFrame.minY - rootFrame.minY, width: w, height: vm.boardFrame.height)
-                                }
-                                let path = Path(roundedRect: rect, cornerRadius: 8)
-                                context.opacity = flash.alpha * 0.55
-                                context.fill(path, with: .color(flash.color))
-
-                                let coreRect = rect.insetBy(dx: flash.isRow ? 0 : rect.width * 0.28, dy: flash.isRow ? rect.height * 0.28 : 0)
-                                context.opacity = flash.alpha * 0.92
-                                context.fill(Path(roundedRect: coreRect, cornerRadius: 6), with: .color(.white))
-                            }
-
-                            for p in vm.particles {
-                                let px = p.x - rootFrame.minX
-                                let py = p.y - rootFrame.minY
-                                var ctx = context
-                                ctx.translateBy(x: px, y: py)
-                                ctx.rotate(by: Angle(radians: p.rotation))
-
-                                // Soft outer glow
-                                ctx.opacity = p.alpha * 0.28
-                                let glowRect = CGRect(x: -p.size * 1.1, y: -p.size * 1.1, width: p.size * 2.2, height: p.size * 2.2)
-                                ctx.fill(Path(ellipseIn: glowRect), with: .color(p.color))
-
-                                ctx.opacity = p.alpha
-                                switch p.kind {
-                                case .sparkle:
-                                    ctx.fill(sparklePath(radius: p.size * 0.95), with: .color(p.color))
-                                    ctx.fill(sparklePath(radius: p.size * 0.52), with: .color(.white))
-                                case .circle:
-                                    let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
-                                    ctx.fill(Path(ellipseIn: r), with: .color(p.color))
-                                case .square:
-                                    let r = CGRect(x: -p.size * 0.5, y: -p.size * 0.5, width: p.size, height: p.size)
-                                    ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(p.color))
-                                }
-                            }
-                        }
-
-                        ForEach(vm.floatingPopups) { pop in
-                            Text(pop.text)
-                                .font(.system(size: 26, weight: .black, design: .rounded))
-                                .foregroundStyle(
-                                    LinearGradient(colors: [.white, pop.color], startPoint: .top, endPoint: .bottom)
-                                )
-                                .shadow(color: pop.color.opacity(0.85), radius: 8)
-                                .shadow(color: .black.opacity(0.75), radius: 3, y: 2)
-                                .scaleEffect(pop.scale)
-                                .opacity(pop.alpha)
-                                .position(x: pop.x - rootFrame.minX, y: pop.y - rootFrame.minY)
-                        }
-                    }
-                    .onChange(of: timeline.date) { _ in vm.stepEffects() }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                EffectsOverlayView(
+                    effects: vm.effectsController,
+                    boardFrame: vm.boardFrame,
+                    rootFrame: rootFrame
+                )
 
                 if let banner = vm.floatBanner {
                     Text(banner)
@@ -1036,57 +1325,145 @@ struct GameView: View {
 
                 if vm.isGameOver { gameOverOverlay }
             }
-            .animation(.spring(response: 0.28, dampingFraction: 0.65), value: vm.floatBanner)
         }
     }
 
-    private func sparklePath(radius: CGFloat) -> Path {
-        var path = Path()
-        let inner = radius * 0.28
-        for i in 0..<8 {
-            let angle = Double(i) * (.pi / 4.0)
-            let r = (i % 2 == 0) ? radius : inner
-            let pt = CGPoint(x: cos(angle) * Double(r), y: sin(angle) * Double(r))
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+    private var headerView: some View {
+        HStack {
+            HStack(spacing: 6) {
+                Text("👑")
+                Text("\(vm.bestScore)")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundColor(Color(hex: 0xFFD54F))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.11))
+            .overlay(Capsule().stroke(Color(hex: 0xFFD54F).opacity(0.28), lineWidth: 1))
+            .clipShape(Capsule())
+
+            Spacer()
+
+            HStack(spacing: 10) {
+                Button(action: { vm.toggleSound() }) {
+                    Image(systemName: vm.soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                Button(action: { vm.startNewGame(userInitiated: true) }) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
         }
-        path.closeSubpath()
-        return path
+        .padding(.top, 6)
+    }
+
+    private var scoreView: some View {
+        VStack(spacing: 4) {
+            Text("\(vm.score)")
+                .font(.system(size: 48, weight: .black, design: .rounded))
+                .foregroundStyle(
+                    LinearGradient(colors: [.white, Color(hex: 0xCFE8FF)], startPoint: .top, endPoint: .bottom)
+                )
+                .shadow(color: Color(hex: 0x4EF2FF).opacity(0.28), radius: 10, y: 2)
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+
+            Text(vm.combo >= 2 ? "🔥 COMBO x\(vm.combo)" : " ")
+                .font(.system(size: 14, weight: .heavy, design: .rounded))
+                .foregroundColor(Color(hex: 0x4EF2FF))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
+                .background(vm.combo >= 2 ? Color(hex: 0x4EF2FF).opacity(0.16) : Color.clear)
+                .clipShape(Capsule())
+                .shadow(color: Color(hex: 0x4EF2FF).opacity(vm.combo >= 2 ? 0.6 : 0), radius: 8)
+                .opacity(vm.combo >= 2 ? 1 : 0)
+        }
+    }
+
+    private var boardView: some View {
+        VStack(spacing: GameViewModel.boardGap) {
+            ForEach(0..<GameViewModel.gridSize, id: \.self) { r in
+                HStack(spacing: GameViewModel.boardGap) {
+                    ForEach(0..<GameViewModel.gridSize, id: \.self) { c in
+                        boardCellView(r: r, c: c)
+                    }
+                }
+            }
+        }
+        .background(GeometryReader { geo in
+            let frame = geo.frame(in: .global)
+            Color.clear
+                .onAppear {
+                    DispatchQueue.main.async { vm.updateBoardFrame(frame) }
+                }
+                .preference(key: BoardFrameKey.self, value: frame)
+        })
+        .onPreferenceChange(BoardFrameKey.self) { newFrame in
+            vm.updateBoardFrame(newFrame)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .padding(10)
+        .background(Color(hex: 0x0B1326))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color(hex: 0x4EF2FF).opacity(0.26), .white.opacity(0.06)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2
+                )
+        )
+        .shadow(color: Color(hex: 0x32D7FF).opacity(0.12), radius: 18)
+        .shadow(color: .black.opacity(0.5), radius: 16, y: 8)
+        .modifier(ShakeEffect(animatableData: vm.boardShakeTrigger))
     }
 
     @ViewBuilder
     private func boardCellView(r: Int, c: Int) -> some View {
         let pos = GridPos(r: r, c: c)
         let isHighlighted = vm.willClearCells.contains(pos)
-        let isClearing = vm.clearingCells.contains(pos)
         ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(hex: 0x172546))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(hex: 0x172546))
+
             if let color = vm.board[r][c] {
                 BlockTileView(color: color, cornerRadius: 6, isHighlighted: isHighlighted)
             } else if let ghostColor = vm.ghostCells[pos] {
                 BlockTileView(color: ghostColor, cornerRadius: 6, isGhost: true, isHighlighted: isHighlighted)
+            } else if let clearedColor = vm.clearingTiles[pos] {
+                ClearingTileView(color: clearedColor)
             }
         }
-        .scaleEffect(isClearing ? 0.22 : 1.0)
-        .opacity(isClearing ? 0.08 : 1.0)
-        .animation(.easeOut(duration: 0.2), value: isClearing)
     }
 
     @ViewBuilder
-    private func traySlotView(slot: Int) -> some View {
+    private func traySlotView(slot: Int, rootFrame: CGRect) -> some View {
         let piece = vm.tray[slot]
-        let isDragging = vm.draggingSlot == slot
+        let isHidden = vm.hiddenTraySlot == slot
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.white.opacity(0.05))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
-            if let piece, !isDragging {
+            if let piece, !isHidden {
                 let miniSize: CGFloat = max(piece.rows, piece.cols) >= 4 ? 13 : 16
                 VStack(spacing: 2) {
                     ForEach(0..<piece.rows, id: \.self) { r in
                         HStack(spacing: 2) {
                             ForEach(0..<piece.cols, id: \.self) { c in
                                 if piece.shape[r][c] == 1 {
-                                    BlockTileView(color: piece.color, cornerRadius: 3).frame(width: miniSize, height: miniSize)
+                                    BlockTileView(color: piece.color, cornerRadius: 3)
+                                        .frame(width: miniSize, height: miniSize)
                                 } else {
                                     Color.clear.frame(width: miniSize, height: miniSize)
                                 }
@@ -1098,31 +1475,27 @@ struct GameView: View {
                 .transition(.scale(scale: 0.45).combined(with: .opacity))
             }
         }
+        .background(
+            GeometryReader { geo in
+                let frame = geo.frame(in: .global)
+                Color.clear
+                    .onAppear { vm.updateTraySlotFrame(slot: slot, frame: frame) }
+                    .onChange(of: frame) { newFrame in
+                        vm.updateTraySlotFrame(slot: slot, frame: newFrame)
+                    }
+            }
+        )
         .animation(.spring(response: 0.36, dampingFraction: 0.68), value: vm.trayGeneration)
         .contentShape(Rectangle())
         .highPriorityGesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in vm.beginOrUpdateDrag(slot: slot, globalLocation: value.location) }
-                .onEnded { _ in vm.endDrag() }
-        )
-    }
-
-    private func floatingPieceView(piece: BlockPiece) -> some View {
-        VStack(spacing: GameViewModel.boardGap) {
-            ForEach(0..<piece.rows, id: \.self) { r in
-                HStack(spacing: GameViewModel.boardGap) {
-                    ForEach(0..<piece.cols, id: \.self) { c in
-                        if piece.shape[r][c] == 1 {
-                            BlockTileView(color: piece.color, cornerRadius: 6).frame(width: cellSize, height: cellSize)
-                        } else {
-                            Color.clear.frame(width: cellSize, height: cellSize)
-                        }
-                    }
+                .onChanged { value in
+                    vm.handleDragChanged(slot: slot, globalLocation: value.location, rootFrame: rootFrame)
                 }
-            }
-        }
-        .shadow(color: piece.color.flatColor.opacity(0.45), radius: 14, y: 6)
-        .shadow(color: .black.opacity(0.45), radius: 12, y: 10)
+                .onEnded { _ in
+                    vm.handleDragEnded(rootFrame: rootFrame)
+                }
+        )
     }
 
     private var gameOverOverlay: some View {
