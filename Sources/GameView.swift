@@ -599,7 +599,6 @@ final class TileSpriteCache {
         let image = UIGraphicsImageRenderer(size: CGSize(width: canvasSide, height: canvasSide), format: format).image { rCtx in
             let ctx = rCtx.cgContext
 
-            // Soft glow halo baked directly into bitmap
             let haloRect = CGRect(
                 x: center.x - baseSize * 1.1,
                 y: center.y - baseSize * 1.1,
@@ -652,7 +651,6 @@ final class TileSpriteCache {
         format.scale = screenScale
         format.opaque = false
 
-        // Step 1: Render text with vertical white -> color gradient
         let textMaskImg = UIGraphicsImageRenderer(size: textSize, format: format).image { rCtx in
             let ctx = rCtx.cgContext
             nsText.draw(at: .zero, withAttributes: [.font: font, .foregroundColor: UIColor.white])
@@ -666,7 +664,6 @@ final class TileSpriteCache {
             }
         }
 
-        // Step 2: Bake glow + drop shadow around gradient text
         return UIGraphicsImageRenderer(size: canvasSize, format: format).image { rCtx in
             let ctx = rCtx.cgContext
             let drawRect = CGRect(x: pad, y: pad, width: textSize.width, height: textSize.height)
@@ -701,7 +698,7 @@ final class TileSpriteCache {
 
 // MARK: - 60/120fps CoreAnimation + CADisplayLink Stage (Drag + Effects)
 
-private final class StageOverlayUIView: UIView {
+final class StageOverlayUIView: UIView {
     private enum DragMode {
         case idle
         case dragging
@@ -718,7 +715,6 @@ private final class StageOverlayUIView: UIView {
         let glowLayer: CALayer
         let coreLayer: CALayer
         let isRow: Bool
-        let baseLength: CGFloat
         let cellSize: CGFloat
         var alpha: Double
         var thicknessScale: CGFloat
@@ -757,7 +753,6 @@ private final class StageOverlayUIView: UIView {
     private var displayLink: CADisplayLink?
     private let proxy = DisplayLinkProxy()
 
-    // Drag animation state
     private var dragMode: DragMode = .idle
     private var dragPos: CGPoint = .zero
     private var dragVel: CGPoint = .zero
@@ -770,7 +765,6 @@ private final class StageOverlayUIView: UIView {
     private var targetScale: CGFloat = 1.0
     private var snapBackCompletion: (() -> Void)?
 
-    // Active effects & pooled CALayers
     private var clearingTiles: [ClearingTileAnim] = []
     private var lineFlashes: [LineFlashAnim] = []
     private var particles: [ParticleAnim] = []
@@ -914,7 +908,7 @@ private final class StageOverlayUIView: UIView {
 
     private func applyDragTransform() {
         dragLayer.position = CGPoint(x: dragPos.x, y: dragPos.y - liftOffset)
-        dragLayer.transform = CATransaction.disableTransformScale(dragScale)
+        dragLayer.transform = CATransform3DMakeScale(dragScale, dragScale, 1.0)
     }
 
     // MARK: Effects Control
@@ -947,7 +941,7 @@ private final class StageOverlayUIView: UIView {
         l.bounds = CGRect(origin: .zero, size: img.size)
         l.position = localCenter
         l.opacity = 1.0
-        l.transform = CATransaction.disableTransformScale(1.06)
+        l.transform = CATransform3DMakeScale(1.06, 1.06, 1.0)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1002,7 +996,6 @@ private final class StageOverlayUIView: UIView {
             glowLayer: glow,
             coreLayer: core,
             isRow: isRow,
-            baseLength: isRow ? localBoard.width : localBoard.height,
             cellSize: cell,
             alpha: 1.0,
             thicknessScale: thicknessScale
@@ -1114,7 +1107,7 @@ private final class StageOverlayUIView: UIView {
         l.bounds = CGRect(origin: .zero, size: img.size)
         l.position = local
         l.opacity = 1.0
-        l.transform = CATransaction.disableTransformScale(0.85)
+        l.transform = CATransform3DMakeScale(0.85, 0.85, 1.0)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1125,7 +1118,7 @@ private final class StageOverlayUIView: UIView {
         displayLink?.isPaused = false
     }
 
-    // MARK: Frame Stepper (60–120fps)
+    // MARK: Frame Stepper (60-120fps)
 
     private func stepFrame(_ link: CADisplayLink) {
         let rawDt = link.targetTimestamp - link.timestamp
@@ -1136,7 +1129,6 @@ private final class StageOverlayUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        // 1. Step Drag Spring Physics
         var dragNeedsFrames = false
         switch dragMode {
         case .idle:
@@ -1179,7 +1171,6 @@ private final class StageOverlayUIView: UIView {
             }
         }
 
-        // 2. Step Clearing Tiles
         if !clearingTiles.isEmpty {
             for i in stride(from: clearingTiles.count - 1, through: 0, by: -1) {
                 clearingTiles[i].elapsed += dt
@@ -1188,15 +1179,14 @@ private final class StageOverlayUIView: UIView {
                     recycleLayer(clearingTiles[i].layer)
                     clearingTiles.remove(at: i)
                 } else {
-                    let ease = 1.0 - pow(1.0 - t, 3.0) // easeOutCubic
+                    let ease = 1.0 - pow(1.0 - t, 3.0)
                     let s = CGFloat(1.06 + (0.15 - 1.06) * ease)
-                    clearingTiles[i].layer.transform = CATransaction.disableTransformScale(s)
+                    clearingTiles[i].layer.transform = CATransform3DMakeScale(s, s, 1.0)
                     clearingTiles[i].layer.opacity = Float(1.0 - ease)
                 }
             }
         }
 
-        // 3. Step Line Flashes
         if !lineFlashes.isEmpty {
             let alphaDecay = pow(0.85, dStep)
             let scaleDecay = pow(0.95, step)
@@ -1223,7 +1213,6 @@ private final class StageOverlayUIView: UIView {
             }
         }
 
-        // 4. Step Particles
         if !particles.isEmpty {
             let vxDrag = pow(0.985, step)
             let alphaDecay = pow(0.93, dStep)
@@ -1251,7 +1240,6 @@ private final class StageOverlayUIView: UIView {
             }
         }
 
-        // 5. Step Floating Score Popups
         if !popups.isEmpty {
             let alphaDecay = pow(0.95, dStep)
             for i in stride(from: popups.count - 1, through: 0, by: -1) {
@@ -1266,7 +1254,7 @@ private final class StageOverlayUIView: UIView {
                     let pop = popups[i]
                     pop.layer.position = CGPoint(x: pop.x, y: pop.y)
                     pop.layer.opacity = Float(pop.alpha)
-                    pop.layer.transform = CATransaction.disableTransformScale(pop.scale)
+                    pop.layer.transform = CATransform3DMakeScale(pop.scale, pop.scale, 1.0)
                 }
             }
         }
@@ -1304,17 +1292,11 @@ private final class StageOverlayUIView: UIView {
     }
 }
 
-private extension CATransaction {
-    static func disableTransformScale(_ s: CGFloat) -> CATransform3D {
-        CATransform3DMakeScale(s, s, 1.0)
-    }
-}
-
 // MARK: - Stage Engine Bridge
 
 @MainActor
 final class StageRenderEngine {
-    fileprivate weak var view: StageOverlayUIView?
+    weak var view: StageOverlayUIView?
     var activeSlot: Int? = nil
 
     func beginDrag(slot: Int, piece: BlockPiece, globalLocation: CGPoint, cellSize: CGFloat, miniScale: CGFloat) {
@@ -1417,7 +1399,7 @@ final class OverlayState: ObservableObject {
 // MARK: - GameViewModel (Coordinating State Without Triggering Global Re-renders)
 
 @MainActor
-final class GameViewModel {
+final class GameViewModel: ObservableObject {
     static let gridSize = 8
     static let boardGap: CGFloat = 4
     static let fingerOffsetY: CGFloat = 88
@@ -1919,7 +1901,7 @@ struct ShakeEffect: GeometryEffect {
 
 // MARK: - Zero-CPU CoreAnimation Starfield Background
 
-private final class StarfieldUIView: UIView {
+final class StarfieldUIView: UIView {
     private struct StarSpec {
         let x: CGFloat
         let y: CGFloat
@@ -2044,7 +2026,7 @@ struct StarfieldBackgroundView: UIViewRepresentable {
 
 // MARK: - Hardware ShadowPath Board Background (Zero Re-blur During Shake)
 
-private final class BoardShadowUIView: UIView {
+final class BoardShadowUIView: UIView {
     private let cyanGlowLayer = CALayer()
     private let dropShadowLayer = CALayer()
 
@@ -2086,7 +2068,7 @@ private final class BoardShadowUIView: UIView {
     }
 }
 
-private struct BoardShadowBackground: UIViewRepresentable {
+struct BoardShadowBackground: UIViewRepresentable {
     func makeUIView(context: Context) -> BoardShadowUIView { BoardShadowUIView() }
     func updateUIView(_ uiView: BoardShadowUIView, context: Context) {}
 }
@@ -2172,40 +2154,43 @@ private struct BoardCellView: View, Equatable {
     }
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color(hex: 0x172546))
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color(hex: 0x172546))
+            .overlay(tileOverlay)
+    }
 
-            switch state {
-            case .empty:
-                EmptyView()
-            case .filled(let color, let highlighted):
-                if highlighted {
-                    let glowSide = cellSize + TileSpriteCache.highlightGlowPadding * 2
-                    Image(uiImage: TileSpriteCache.shared.boardHighlighted(color, cellSize: cellSize))
-                        .resizable()
-                        .frame(width: glowSide, height: glowSide)
-                        .scaleEffect(1.03)
-                        .allowsHitTesting(false)
-                } else {
-                    Image(uiImage: TileSpriteCache.shared.boardNormal(color, cellSize: cellSize))
-                        .resizable()
-                }
-            case .ghost(let color, let highlighted):
-                if highlighted {
-                    let glowSide = cellSize + TileSpriteCache.highlightGlowPadding * 2
-                    Image(uiImage: TileSpriteCache.shared.boardGhostHighlighted(color, cellSize: cellSize))
-                        .resizable()
-                        .frame(width: glowSide, height: glowSide)
-                        .scaleEffect(1.03)
-                        .allowsHitTesting(false)
-                } else {
-                    Image(uiImage: TileSpriteCache.shared.boardGhost(color, cellSize: cellSize))
-                        .resizable()
-                }
+    @ViewBuilder
+    private var tileOverlay: some View {
+        switch state {
+        case .empty:
+            EmptyView()
+        case .filled(let color, let highlighted):
+            if highlighted {
+                let glowSide = cellSize + TileSpriteCache.highlightGlowPadding * 2
+                Image(uiImage: TileSpriteCache.shared.boardHighlighted(color, cellSize: cellSize))
+                    .resizable()
+                    .frame(width: glowSide, height: glowSide)
+                    .scaleEffect(1.03)
+                    .allowsHitTesting(false)
+            } else {
+                Image(uiImage: TileSpriteCache.shared.boardNormal(color, cellSize: cellSize))
+                    .resizable()
+                    .allowsHitTesting(false)
+            }
+        case .ghost(let color, let highlighted):
+            if highlighted {
+                let glowSide = cellSize + TileSpriteCache.highlightGlowPadding * 2
+                Image(uiImage: TileSpriteCache.shared.boardGhostHighlighted(color, cellSize: cellSize))
+                    .resizable()
+                    .frame(width: glowSide, height: glowSide)
+                    .scaleEffect(1.03)
+                    .allowsHitTesting(false)
+            } else {
+                Image(uiImage: TileSpriteCache.shared.boardGhost(color, cellSize: cellSize))
+                    .resizable()
+                    .allowsHitTesting(false)
             }
         }
-        .frame(width: cellSize, height: cellSize)
     }
 }
 
@@ -2412,7 +2397,7 @@ private struct BannerAndGameOverOverlay: View {
 // MARK: - Main GameView (Static Root Shell — Never Re-evaluates During Gameplay)
 
 struct GameView: View {
-    @State private var vm = GameViewModel()
+    @StateObject private var vm = GameViewModel()
 
     var body: some View {
         ZStack {
