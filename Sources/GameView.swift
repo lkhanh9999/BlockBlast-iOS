@@ -49,6 +49,13 @@ struct GridPos: Hashable {
     let c: Int
 }
 
+struct HintMove: Equatable {
+    let slot: Int
+    let row: Int
+    let col: Int
+    let clearsLines: Int
+}
+
 enum ParticleKind: Hashable {
     case circle
     case sparkle
@@ -61,12 +68,15 @@ struct SavedState: Codable {
     let score: Int
     let combo: Int
     let movesWithoutClear: Int
+    let rows: Int?
+    let cols: Int?
 }
 
 enum BoardCellRenderState: Equatable {
     case empty
     case filled(BlockColor, highlighted: Bool)
     case ghost(BlockColor, highlighted: Bool)
+    case hint(BlockColor, highlighted: Bool)
 }
 
 // MARK: - Color Helpers
@@ -347,6 +357,7 @@ final class TileSpriteCache {
         let cornerRadiusX2: Int
         let isGhost: Bool
         let isHighlighted: Bool
+        let isHint: Bool
     }
 
     private struct ParticleKey: Hashable {
@@ -369,27 +380,32 @@ final class TileSpriteCache {
             _ = boardGhost(color, cellSize: cellSize)
             _ = boardHighlighted(color, cellSize: cellSize)
             _ = boardGhostHighlighted(color, cellSize: cellSize)
+            _ = boardHint(color, cellSize: cellSize)
         }
     }
 
     func boardNormal(_ color: BlockColor, cellSize: CGFloat) -> UIImage {
-        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: false, isHighlighted: false)
+        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: false, isHighlighted: false, isHint: false)
     }
 
     func boardGhost(_ color: BlockColor, cellSize: CGFloat) -> UIImage {
-        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: true, isHighlighted: false)
+        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: true, isHighlighted: false, isHint: false)
     }
 
     func boardHighlighted(_ color: BlockColor, cellSize: CGFloat) -> UIImage {
-        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: false, isHighlighted: true)
+        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: false, isHighlighted: true, isHint: false)
     }
 
     func boardGhostHighlighted(_ color: BlockColor, cellSize: CGFloat) -> UIImage {
-        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: true, isHighlighted: true)
+        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: true, isHighlighted: true, isHint: false)
+    }
+
+    func boardHint(_ color: BlockColor, cellSize: CGFloat) -> UIImage {
+        tileImage(color: color, size: cellSize, cornerRadius: 6, isGhost: true, isHighlighted: false, isHint: true)
     }
 
     func miniTile(_ color: BlockColor, size: CGFloat) -> UIImage {
-        tileImage(color: color, size: size, cornerRadius: 3, isGhost: false, isHighlighted: false)
+        tileImage(color: color, size: size, cornerRadius: 3, isGhost: false, isHighlighted: false, isHint: false)
     }
 
     private func tileImage(
@@ -397,7 +413,8 @@ final class TileSpriteCache {
         size: CGFloat,
         cornerRadius: CGFloat,
         isGhost: Bool,
-        isHighlighted: Bool
+        isHighlighted: Bool,
+        isHint: Bool
     ) -> UIImage {
         let qSize = max(1, Int((size * 2).rounded()))
         let key = TileKey(
@@ -405,12 +422,13 @@ final class TileSpriteCache {
             quantizedSize: qSize,
             cornerRadiusX2: Int((cornerRadius * 2).rounded()),
             isGhost: isGhost,
-            isHighlighted: isHighlighted
+            isHighlighted: isHighlighted,
+            isHint: isHint
         )
         if let cached = tileCache[key] { return cached }
 
         let drawSize = CGFloat(qSize) / 2.0
-        let pad: CGFloat = isHighlighted ? Self.highlightGlowPadding : 0
+        let pad: CGFloat = (isHighlighted || isHint) ? Self.highlightGlowPadding : 0
         let canvasSize = CGSize(width: drawSize + pad * 2, height: drawSize + pad * 2)
 
         let format = UIGraphicsImageRendererFormat()
@@ -421,7 +439,13 @@ final class TileSpriteCache {
             let ctx = rendererCtx.cgContext
             ctx.saveGState()
 
-            if isGhost {
+            if isHint {
+                ctx.setAlpha(0.76)
+                let scale: CGFloat = 0.96
+                let inset = drawSize * (1.0 - scale) * 0.5
+                ctx.translateBy(x: pad + inset, y: pad + inset)
+                ctx.scaleBy(x: scale, y: scale)
+            } else if isGhost {
                 ctx.setAlpha(0.44)
                 let scale: CGFloat = 0.94
                 let inset = drawSize * (1.0 - scale) * 0.5
@@ -434,7 +458,18 @@ final class TileSpriteCache {
             let rect = CGRect(x: 0, y: 0, width: drawSize, height: drawSize)
             let outerPath = UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius).cgPath
 
-            if isHighlighted {
+            if isHint {
+                ctx.saveGState()
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: 7,
+                    color: UIColor(hex: 0xFFE047, alpha: 0.95).cgColor
+                )
+                ctx.addPath(outerPath)
+                ctx.setFillColor(color.uiFlatColor.cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            } else if isHighlighted {
                 ctx.saveGState()
                 ctx.setShadow(
                     offset: .zero,
@@ -447,7 +482,6 @@ final class TileSpriteCache {
                 ctx.restoreGState()
             }
 
-            // 1. Base diagonal gradient fill
             ctx.saveGState()
             ctx.addPath(outerPath)
             ctx.clip()
@@ -465,14 +499,13 @@ final class TileSpriteCache {
                 )
             }
 
-            // 2. Top glossy sheen
             let sheenRect = rect.insetBy(dx: 2, dy: 2)
             let sheenRadius = max(2, cornerRadius - 2)
             let sheenPath = UIBezierPath(roundedRect: sheenRect, cornerRadius: sheenRadius).cgPath
             ctx.saveGState()
             ctx.addPath(sheenPath)
             ctx.clip()
-            let topAlpha: CGFloat = isHighlighted ? 0.62 : 0.42
+            let topAlpha: CGFloat = (isHighlighted || isHint) ? 0.62 : 0.42
             if let sheenGrad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [
@@ -491,8 +524,7 @@ final class TileSpriteCache {
             ctx.restoreGState()
             ctx.restoreGState()
 
-            // 3. Bevel stroke border
-            let strokeWidth: CGFloat = isHighlighted ? 2.4 : 1.5
+            let strokeWidth: CGFloat = (isHighlighted || isHint) ? 2.2 : 1.5
             let strokeRect = rect.insetBy(dx: strokeWidth * 0.5, dy: strokeWidth * 0.5)
             let strokePath = UIBezierPath(
                 roundedRect: strokeRect,
@@ -520,8 +552,13 @@ final class TileSpriteCache {
             }
             ctx.restoreGState()
 
-            // 4. Outer cyan ring when highlighted
-            if isHighlighted {
+            if isHint {
+                let hintRect = rect.insetBy(dx: 0.9, dy: 0.9)
+                ctx.addPath(UIBezierPath(roundedRect: hintRect, cornerRadius: cornerRadius).cgPath)
+                ctx.setStrokeColor(UIColor(hex: 0xFFE047, alpha: 0.95).cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.strokePath()
+            } else if isHighlighted {
                 let cyanRect = rect.insetBy(dx: 0.75, dy: 0.75)
                 ctx.addPath(UIBezierPath(roundedRect: cyanRect, cornerRadius: cornerRadius).cgPath)
                 ctx.setStrokeColor(UIColor(hex: 0x4EF2FF, alpha: 0.85).cgColor)
@@ -598,7 +635,6 @@ final class TileSpriteCache {
 
         let image = UIGraphicsImageRenderer(size: CGSize(width: canvasSide, height: canvasSide), format: format).image { rCtx in
             let ctx = rCtx.cgContext
-
             let haloRect = CGRect(
                 x: center.x - baseSize * 1.1,
                 y: center.y - baseSize * 1.1,
@@ -613,7 +649,6 @@ final class TileSpriteCache {
                 ctx.addPath(sparkleCGPath(center: center, radius: baseSize * 0.95))
                 ctx.setFillColor(color.cgColor)
                 ctx.fillPath()
-
                 ctx.addPath(sparkleCGPath(center: center, radius: baseSize * 0.52))
                 ctx.setFillColor(UIColor.white.cgColor)
                 ctx.fillPath()
@@ -696,7 +731,7 @@ final class TileSpriteCache {
     }
 }
 
-// MARK: - 60/120fps CoreAnimation + CADisplayLink Stage (Drag + Effects)
+// MARK: - 60Hz Locked CoreAnimation + CADisplayLink Stage (Tuned for iPhone 11 Pro Max / A13)
 
 final class StageOverlayUIView: UIView {
     private enum DragMode {
@@ -749,7 +784,6 @@ final class StageOverlayUIView: UIView {
 
     private let dragLayer = CALayer()
     private let effectsLayer = CALayer()
-
     private var displayLink: CADisplayLink?
     private let proxy = DisplayLinkProxy()
 
@@ -784,8 +818,9 @@ final class StageOverlayUIView: UIView {
 
         proxy.owner = self
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+        // Locked 60Hz for iPhone 11 Pro Max (60Hz OLED) — smooth & thermally optimal on A13
         if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
         }
         link.isPaused = true
         link.add(to: .main, forMode: .common)
@@ -838,8 +873,6 @@ final class StageOverlayUIView: UIView {
             layerPool.append(l)
         }
     }
-
-    // MARK: Drag Control
 
     func beginDrag(piece: BlockPiece, globalLocation: CGPoint, cellSize: CGFloat, miniScale: CGFloat) {
         snapBackCompletion = nil
@@ -911,8 +944,6 @@ final class StageOverlayUIView: UIView {
         dragLayer.transform = CATransform3DMakeScale(dragScale, dragScale, 1.0)
     }
 
-    // MARK: Effects Control
-
     func clearAllEffects() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -952,12 +983,13 @@ final class StageOverlayUIView: UIView {
         displayLink?.isPaused = false
     }
 
-    func spawnLineFlash(isRow: Bool, index: Int, globalBoardFrame: CGRect, color: UIColor) {
+    func spawnLineFlash(isRow: Bool, index: Int, globalBoardFrame: CGRect, gridRows: Int, gridCols: Int, color: UIColor) {
         let localBoard = convertGlobalRect(globalBoardFrame)
-        guard localBoard.width > 0 else { return }
+        guard localBoard.width > 0, localBoard.height > 0 else { return }
 
-        let step = (localBoard.width + GameViewModel.boardGap) / CGFloat(GameViewModel.gridSize)
-        let cell = step - GameViewModel.boardGap
+        let stepX = (localBoard.width + GameViewModel.boardGap) / CGFloat(gridCols)
+        let stepY = (localBoard.height + GameViewModel.boardGap) / CGFloat(gridRows)
+        let cell = (isRow ? stepY : stepX) - GameViewModel.boardGap
         let thicknessScale: CGFloat = 1.15
 
         let glow = acquireLayer()
@@ -970,11 +1002,11 @@ final class StageOverlayUIView: UIView {
 
         let rect: CGRect
         if isRow {
-            let cy = localBoard.minY + CGFloat(index) * step + cell / 2
+            let cy = localBoard.minY + CGFloat(index) * stepY + cell / 2
             let h = max(4, cell * thicknessScale)
             rect = CGRect(x: localBoard.minX, y: cy - h / 2, width: localBoard.width, height: h)
         } else {
-            let cx = localBoard.minX + CGFloat(index) * step + cell / 2
+            let cx = localBoard.minX + CGFloat(index) * stepX + cell / 2
             let w = max(4, cell * thicknessScale)
             rect = CGRect(x: cx - w / 2, y: localBoard.minY, width: w, height: localBoard.height)
         }
@@ -1117,8 +1149,6 @@ final class StageOverlayUIView: UIView {
         popups.append(PopupAnim(layer: l, x: local.x, y: local.y, alpha: 1.0, scale: 0.85))
         displayLink?.isPaused = false
     }
-
-    // MARK: Frame Stepper (60-120fps)
 
     private func stepFrame(_ link: CADisplayLink) {
         let rawDt = link.targetTimestamp - link.timestamp
@@ -1326,8 +1356,8 @@ final class StageRenderEngine {
         view?.spawnClearingTile(globalCenter: globalCenter, color: color, cellSize: cellSize)
     }
 
-    func spawnLineFlash(isRow: Bool, index: Int, globalBoardFrame: CGRect, color: UIColor) {
-        view?.spawnLineFlash(isRow: isRow, index: index, globalBoardFrame: globalBoardFrame, color: color)
+    func spawnLineFlash(isRow: Bool, index: Int, globalBoardFrame: CGRect, gridRows: Int, gridCols: Int, color: UIColor) {
+        view?.spawnLineFlash(isRow: isRow, index: index, globalBoardFrame: globalBoardFrame, gridRows: gridRows, gridCols: gridCols, color: color)
     }
 
     func spawnBurst(globalCenter: CGPoint, color: UIColor, count: Int) {
@@ -1363,44 +1393,58 @@ struct StageOverlayView: UIViewRepresentable {
 final class HeaderState: ObservableObject {
     @Published var bestScore: Int = UserDefaults.standard.integer(forKey: "bb_best")
     @Published var soundOn: Bool = UserDefaults.standard.object(forKey: "bb_sound") as? Bool ?? true
+    @Published var isNearGameOver: Bool = false
 }
 
 @MainActor
 final class ScoreState: ObservableObject {
     @Published var score: Int = 0
     @Published var combo: Int = 0
+    @Published var gridRows: Int = GameViewModel.defaultGridRows
+    @Published var gridCols: Int = GameViewModel.defaultGridCols
+    @Published var isNearGameOver: Bool = false
 }
 
 @MainActor
 final class BoardState: ObservableObject {
+    @Published var rows: Int = GameViewModel.defaultGridRows
+    @Published var cols: Int = GameViewModel.defaultGridCols
     @Published var cells: [[BoardCellRenderState]] = Array(
-        repeating: Array(repeating: .empty, count: GameViewModel.gridSize),
-        count: GameViewModel.gridSize
+        repeating: Array(repeating: .empty, count: GameViewModel.defaultGridCols),
+        count: GameViewModel.defaultGridRows
     )
     @Published var cellSize: CGFloat = 38
     @Published var boardShakeTrigger: CGFloat = 0
+    @Published var isNearGameOver: Bool = false
 }
 
 @MainActor
 final class TrayState: ObservableObject {
     @Published var tray: [BlockPiece?] = [nil, nil, nil]
     @Published var hiddenTraySlot: Int? = nil
+    @Published var hintedTraySlot: Int? = nil
     @Published var trayGeneration: Int = 0
 }
 
 @MainActor
 final class OverlayState: ObservableObject {
     @Published var floatBanner: String? = nil
+    @Published var isSettingsOpen: Bool = false
+    @Published var draftRows: Int = GameViewModel.defaultGridRows
+    @Published var draftCols: Int = GameViewModel.defaultGridCols
     @Published var isGameOver: Bool = false
     @Published var finalScore: Int = 0
     @Published var finalBest: Int = 0
 }
 
-// MARK: - GameViewModel (Coordinating State Without Triggering Global Re-renders)
+// MARK: - GameViewModel
 
 @MainActor
 final class GameViewModel: ObservableObject {
-    static let gridSize = 8
+    static let defaultGridRows = 8
+    static let defaultGridCols = 8
+    static let minGridDim = 5
+    static let maxGridDim = 12
     static let boardGap: CGFloat = 4
     static let fingerOffsetY: CGFloat = 88
 
@@ -1431,12 +1475,16 @@ final class GameViewModel: ObservableObject {
     let overlayState = OverlayState()
     let stageEngine = StageRenderEngine()
 
+    private var gridRows: Int = defaultGridRows
+    private var gridCols: Int = defaultGridCols
     private var board: [[BlockColor?]] = Array(
-        repeating: Array(repeating: nil, count: gridSize),
-        count: gridSize
+        repeating: Array(repeating: nil, count: defaultGridCols),
+        count: defaultGridRows
     )
     private var ghostCells: [GridPos: BlockColor] = [:]
+    private var hintCells: [GridPos: BlockColor] = [:]
     private var willClearCells: Set<GridPos> = []
+    private var activeHint: HintMove? = nil
 
     private var boardFrame: CGRect = .zero
     private var traySlotFrames: [Int: CGRect] = [:]
@@ -1452,7 +1500,7 @@ final class GameViewModel: ObservableObject {
 
     var cellSize: CGFloat {
         guard boardFrame.width > 0 else { return 38 }
-        return (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize) - Self.boardGap
+        return (boardFrame.width + Self.boardGap) / CGFloat(gridCols) - Self.boardGap
     }
 
     init() {
@@ -1462,7 +1510,7 @@ final class GameViewModel: ObservableObject {
     }
 
     func updateBoardFrame(_ frame: CGRect) {
-        guard frame.width > 0 else { return }
+        guard frame.width > 0, frame.height > 0 else { return }
         if abs(boardFrame.minX - frame.minX) > 0.5 ||
            abs(boardFrame.minY - frame.minY) > 0.5 ||
            abs(boardFrame.width - frame.width) > 0.5 ||
@@ -1493,19 +1541,92 @@ final class GameViewModel: ObservableObject {
         if headerState.soundOn { SoundEngine.shared.buttonTap() }
     }
 
+    func openSettings() {
+        if headerState.soundOn { SoundEngine.shared.buttonTap() }
+        overlayState.draftRows = gridRows
+        overlayState.draftCols = gridCols
+        overlayState.isSettingsOpen = true
+    }
+
+    func closeSettings() {
+        if headerState.soundOn { SoundEngine.shared.buttonTap() }
+        overlayState.isSettingsOpen = false
+    }
+
+    func applyCustomGrid(rows: Int, cols: Int) {
+        let clampedR = max(Self.minGridDim, min(Self.maxGridDim, rows))
+        let clampedC = max(Self.minGridDim, min(Self.maxGridDim, cols))
+        gridRows = clampedR
+        gridCols = clampedC
+        UserDefaults.standard.set(clampedR, forKey: "bb_grid_rows")
+        UserDefaults.standard.set(clampedC, forKey: "bb_grid_cols")
+        overlayState.isSettingsOpen = false
+        startNewGame(userInitiated: true)
+        showBanner("LƯỚI \(clampedC)×\(clampedR)!")
+    }
+
+    func requestHint() {
+        guard !overlayState.isGameOver else { return }
+        lightHaptic.impactOccurred()
+        if headerState.soundOn { SoundEngine.shared.buttonTap() }
+
+        guard let best = findBestHint(), let piece = trayState.tray[best.slot] else {
+            showBanner("Không còn nước đi!")
+            return
+        }
+
+        activeHint = best
+        trayState.hintedTraySlot = best.slot
+
+        var hCells: [GridPos: BlockColor] = [:]
+        for r in 0..<piece.rows {
+            for c in 0..<piece.cols where piece.shape[r][c] == 1 {
+                hCells[GridPos(r: best.row + r, c: best.col + c)] = piece.color
+            }
+        }
+        hintCells = hCells
+
+        let clears = potentialClears(shape: piece.shape, startR: best.row, startC: best.col)
+        var highlight = Set<GridPos>()
+        for r in clears.rows { for c in 0..<gridCols { highlight.insert(GridPos(r: r, c: c)) } }
+        for c in clears.cols { for r in 0..<gridRows { highlight.insert(GridPos(r: r, c: c)) } }
+        willClearCells = highlight
+
+        syncBoardRenderCells()
+        if best.clearsLines > 0 {
+            showBanner("GỢI Ý: XOÁ \(best.clearsLines) HÀNG! 💡")
+        } else {
+            showBanner("VỊ TRÍ TỐT NHẤT! 💡")
+        }
+    }
+
     func startNewGame(userInitiated: Bool = false) {
-        board = Array(repeating: Array(repeating: nil, count: Self.gridSize), count: Self.gridSize)
+        board = Array(repeating: Array(repeating: nil, count: gridCols), count: gridRows)
         ghostCells.removeAll()
+        hintCells.removeAll()
         willClearCells.removeAll()
+        activeHint = nil
         snapPos = nil
 
         scoreState.score = 0
         scoreState.combo = 0
+        scoreState.gridRows = gridRows
+        scoreState.gridCols = gridCols
+        scoreState.isNearGameOver = false
+
+        boardState.rows = gridRows
+        boardState.cols = gridCols
+        boardState.isNearGameOver = false
+        boardState.cells = Array(repeating: Array(repeating: .empty, count: gridCols), count: gridRows)
+
+        headerState.isNearGameOver = false
+
         movesWithoutClear = 0
         hasCelebratedBest = false
         overlayState.isGameOver = false
         overlayState.floatBanner = nil
         trayState.hiddenTraySlot = nil
+        trayState.hintedTraySlot = nil
 
         stageEngine.clearDragImmediately()
         stageEngine.clearAllEffects()
@@ -1523,15 +1644,21 @@ final class GameViewModel: ObservableObject {
     }
 
     private func syncBoardRenderCells() {
-        var next = boardState.cells
-        for r in 0..<Self.gridSize {
-            for c in 0..<Self.gridSize {
+        var next = Array(
+            repeating: Array(repeating: BoardCellRenderState.empty, count: gridCols),
+            count: gridRows
+        )
+        let showHint = ghostCells.isEmpty
+        for r in 0..<gridRows {
+            for c in 0..<gridCols {
                 let pos = GridPos(r: r, c: c)
                 let isHighlighted = willClearCells.contains(pos)
                 if let col = board[r][c] {
                     next[r][c] = .filled(col, highlighted: isHighlighted)
                 } else if let ghost = ghostCells[pos] {
                     next[r][c] = .ghost(ghost, highlighted: isHighlighted)
+                } else if showHint, let hint = hintCells[pos] {
+                    next[r][c] = .hint(hint, highlighted: isHighlighted)
                 } else {
                     next[r][c] = .empty
                 }
@@ -1541,7 +1668,12 @@ final class GameViewModel: ObservableObject {
     }
 
     private func randomPiece() -> BlockPiece {
-        BlockPiece(shape: shapes.randomElement() ?? [[1]], color: BlockColor.allCases.randomElement() ?? .blue)
+        let fitting = shapes.filter { $0.count <= gridRows && ($0.first?.count ?? 0) <= gridCols }
+        let pool = fitting.isEmpty ? shapes : fitting
+        return BlockPiece(
+            shape: pool.randomElement() ?? [[1]],
+            color: BlockColor.allCases.randomElement() ?? .blue
+        )
     }
 
     private func spawnTray() {
@@ -1556,22 +1688,29 @@ final class GameViewModel: ObservableObject {
         trayState.tray = [randomPiece(), randomPiece(), randomPiece()]
     }
 
-    private func canPlace(_ shape: [[Int]], row startR: Int, col startC: Int) -> Bool {
+    private func canPlace(_ shape: [[Int]], row startR: Int, col startC: Int, on targetBoard: [[BlockColor?]]? = nil) -> Bool {
+        let b = targetBoard ?? board
+        let bRows = b.count
+        let bCols = b.first?.count ?? 0
         let rows = shape.count, cols = shape[0].count
-        if startR < 0 || startC < 0 || startR + rows > Self.gridSize || startC + cols > Self.gridSize { return false }
+        if startR < 0 || startC < 0 || startR + rows > bRows || startC + cols > bCols { return false }
         for r in 0..<rows {
-            for c in 0..<cols where shape[r][c] == 1 && board[startR + r][startC + c] != nil {
+            for c in 0..<cols where shape[r][c] == 1 && b[startR + r][startC + c] != nil {
                 return false
             }
         }
         return true
     }
 
-    private func canPlaceAnywhere(_ shape: [[Int]]) -> Bool {
+    private func canPlaceAnywhere(_ shape: [[Int]], on targetBoard: [[BlockColor?]]? = nil) -> Bool {
+        let b = targetBoard ?? board
+        let bRows = b.count
+        let bCols = b.first?.count ?? 0
         let rows = shape.count, cols = shape[0].count
-        for r in 0...(Self.gridSize - rows) {
-            for c in 0...(Self.gridSize - cols) {
-                if canPlace(shape, row: r, col: c) { return true }
+        if rows > bRows || cols > bCols { return false }
+        for r in 0...(bRows - rows) {
+            for c in 0...(bCols - cols) {
+                if canPlace(shape, row: r, col: c, on: b) { return true }
             }
         }
         return false
@@ -1584,6 +1723,145 @@ final class GameViewModel: ObservableObject {
         }
     }
 
+    private func evaluateNearGameOver() -> Bool {
+        let totalCells = gridRows * gridCols
+        guard totalCells > 0 else { return false }
+
+        var filledCells = 0
+        for r in 0..<gridRows {
+            for c in 0..<gridCols where board[r][c] != nil {
+                filledCells += 1
+            }
+        }
+
+        var activePieces = 0
+        var blockedPieces = 0
+        var totalPlacements = 0
+
+        for pieceOpt in trayState.tray {
+            guard let piece = pieceOpt else { continue }
+            activePieces += 1
+            var piecePlacements = 0
+            if piece.rows <= gridRows && piece.cols <= gridCols {
+                for r in 0...(gridRows - piece.rows) {
+                    for c in 0...(gridCols - piece.cols) {
+                        if canPlace(piece.shape, row: r, col: c) {
+                            piecePlacements += 1
+                            totalPlacements += 1
+                        }
+                    }
+                }
+            }
+            if piecePlacements == 0 { blockedPieces += 1 }
+        }
+
+        if activePieces == 0 || totalPlacements == 0 { return false }
+        if blockedPieces > 0 { return true }
+        if totalPlacements <= 6 { return true }
+        return Double(filledCells) / Double(totalCells) >= 0.72
+    }
+
+    private func updateDangerIndicators() {
+        let danger = evaluateNearGameOver()
+        headerState.isNearGameOver = danger
+        scoreState.isNearGameOver = danger
+        boardState.isNearGameOver = danger
+    }
+
+    private func findBestHint() -> HintMove? {
+        var bestMove: HintMove? = nil
+        var bestScore = -Double.infinity
+        let dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+
+        for slot in 0..<trayState.tray.count {
+            guard let piece = trayState.tray[slot],
+                  piece.rows <= gridRows,
+                  piece.cols <= gridCols else { continue }
+
+            var pieceBlocks = 0
+            for r in 0..<piece.rows {
+                for c in 0..<piece.cols where piece.shape[r][c] == 1 {
+                    pieceBlocks += 1
+                }
+            }
+
+            for startR in 0...(gridRows - piece.rows) {
+                for startC in 0...(gridCols - piece.cols) {
+                    guard canPlace(piece.shape, row: startR, col: startC) else { continue }
+
+                    var sim = board
+                    var adjacency = 0.0
+                    for pr in 0..<piece.rows {
+                        for pc in 0..<piece.cols where piece.shape[pr][pc] == 1 {
+                            let rr = startR + pr
+                            let cc = startC + pc
+                            sim[rr][cc] = piece.color
+                            for (dr, dc) in dirs {
+                                let nr = rr + dr
+                                let nc = cc + dc
+                                if nr < 0 || nr >= gridRows || nc < 0 || nc >= gridCols {
+                                    adjacency += 1.4
+                                } else if board[nr][nc] != nil {
+                                    adjacency += 2.0
+                                }
+                            }
+                        }
+                    }
+
+                    let fullRows = (0..<gridRows).filter { r in sim[r].allSatisfy { $0 != nil } }
+                    let fullCols = (0..<gridCols).filter { c in (0..<gridRows).allSatisfy { sim[$0][c] != nil } }
+                    let clearsLines = fullRows.count + fullCols.count
+
+                    for r in fullRows { for c in 0..<gridCols { sim[r][c] = nil } }
+                    for c in fullCols { for r in 0..<gridRows { sim[r][c] = nil } }
+
+                    var playableOthers = 0
+                    var otherCount = 0
+                    for o in 0..<trayState.tray.count where o != slot {
+                        guard let other = trayState.tray[o] else { continue }
+                        otherCount += 1
+                        if canPlaceAnywhere(other.shape, on: sim) { playableOthers += 1 }
+                    }
+
+                    var isolatedHoles = 0
+                    for r in 0..<gridRows {
+                        for c in 0..<gridCols where sim[r][c] == nil {
+                            let top = (r == 0) || sim[r - 1][c] != nil
+                            let bot = (r == gridRows - 1) || sim[r + 1][c] != nil
+                            let lft = (c == 0) || sim[r][c - 1] != nil
+                            let rgt = (c == gridCols - 1) || sim[r][c + 1] != nil
+                            if top && bot && lft && rgt { isolatedHoles += 1 }
+                        }
+                    }
+
+                    let keepsAliveBonus: Double
+                    if otherCount == 0 {
+                        keepsAliveBonus = 25
+                    } else if playableOthers == otherCount {
+                        keepsAliveBonus = 45
+                    } else if playableOthers > 0 {
+                        keepsAliveBonus = 20
+                    } else {
+                        keepsAliveBonus = -120
+                    }
+
+                    let score = Double(clearsLines) * 100.0
+                        + (clearsLines >= 2 ? Double(40 * clearsLines) : 0.0)
+                        + keepsAliveBonus
+                        + adjacency * 2.2
+                        + Double(pieceBlocks) * 2.5
+                        - Double(isolatedHoles) * 14.0
+
+                    if score > bestScore {
+                        bestScore = score
+                        bestMove = HintMove(slot: slot, row: startR, col: startC, clearsLines: clearsLines)
+                    }
+                }
+            }
+        }
+        return bestMove
+    }
+
     private func potentialClears(shape: [[Int]], startR: Int, startC: Int) -> (rows: [Int], cols: [Int]) {
         let rows = shape.count, cols = shape[0].count
         func filled(_ r: Int, _ c: Int) -> Bool {
@@ -1591,8 +1869,8 @@ final class GameViewModel: ObservableObject {
             let lr = r - startR, lc = c - startC
             return lr >= 0 && lr < rows && lc >= 0 && lc < cols && shape[lr][lc] == 1
         }
-        let fullRows = (0..<Self.gridSize).filter { r in (0..<Self.gridSize).allSatisfy { filled(r, $0) } }
-        let fullCols = (0..<Self.gridSize).filter { c in (0..<Self.gridSize).allSatisfy { filled($0, c) } }
+        let fullRows = (0..<gridRows).filter { r in (0..<gridCols).allSatisfy { filled(r, $0) } }
+        let fullCols = (0..<gridCols).filter { c in (0..<gridRows).allSatisfy { filled($0, c) } }
         return (fullRows, fullCols)
     }
 
@@ -1604,7 +1882,8 @@ final class GameViewModel: ObservableObject {
     }
 
     func handleDragChanged(slot: Int, globalLocation: CGPoint) {
-        guard let piece = trayState.tray[slot], boardFrame.width > 0 else { return }
+        guard !overlayState.isSettingsOpen, !overlayState.isGameOver,
+              let piece = trayState.tray[slot], boardFrame.width > 0 else { return }
 
         if stageEngine.activeSlot != slot {
             trayState.hiddenTraySlot = slot
@@ -1623,16 +1902,17 @@ final class GameViewModel: ObservableObject {
             stageEngine.updateFinger(globalLocation: globalLocation)
         }
 
-        let cellStep = (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize)
-        let pieceW = CGFloat(piece.cols) * cellStep - Self.boardGap
-        let pieceH = CGFloat(piece.rows) * cellStep - Self.boardGap
+        let stepX = (boardFrame.width + Self.boardGap) / CGFloat(gridCols)
+        let stepY = (boardFrame.height + Self.boardGap) / CGFloat(gridRows)
+        let pieceW = CGFloat(piece.cols) * stepX - Self.boardGap
+        let pieceH = CGFloat(piece.rows) * stepY - Self.boardGap
         let centerGlobal = CGPoint(x: globalLocation.x, y: globalLocation.y - Self.fingerOffsetY)
         lastDragCenterGlobal = centerGlobal
 
         let left = centerGlobal.x - pieceW / 2
         let top = centerGlobal.y - pieceH / 2
-        let col = Int(round((left - boardFrame.minX) / cellStep))
-        let row = Int(round((top - boardFrame.minY) / cellStep))
+        let col = Int(round((left - boardFrame.minX) / stepX))
+        let row = Int(round((top - boardFrame.minY) / stepY))
         let pos = GridPos(r: row, c: col)
 
         if pos == snapPos { return }
@@ -1649,8 +1929,8 @@ final class GameViewModel: ObservableObject {
 
             let clears = potentialClears(shape: piece.shape, startR: row, startC: col)
             var highlight = Set<GridPos>()
-            for r in clears.rows { for c in 0..<Self.gridSize { highlight.insert(GridPos(r: r, c: c)) } }
-            for c in clears.cols { for r in 0..<Self.gridSize { highlight.insert(GridPos(r: r, c: c)) } }
+            for r in clears.rows { for c in 0..<gridCols { highlight.insert(GridPos(r: r, c: c)) } }
+            for c in clears.cols { for r in 0..<gridRows { highlight.insert(GridPos(r: r, c: c)) } }
             willClearCells = highlight
             syncBoardRenderCells()
         } else if !ghostCells.isEmpty || !willClearCells.isEmpty {
@@ -1712,11 +1992,15 @@ final class GameViewModel: ObservableObject {
                 placedCount += 1
             }
         }
+
+        activeHint = nil
+        hintCells.removeAll()
+        trayState.hintedTraySlot = nil
         trayState.tray[slot] = nil
         scoreState.score += placedCount
 
-        let fullRows = (0..<Self.gridSize).filter { r in board[r].allSatisfy { $0 != nil } }
-        let fullCols = (0..<Self.gridSize).filter { c in (0..<Self.gridSize).allSatisfy { board[$0][c] != nil } }
+        let fullRows = (0..<gridRows).filter { r in board[r].allSatisfy { $0 != nil } }
+        let fullCols = (0..<gridCols).filter { c in (0..<gridRows).allSatisfy { board[$0][c] != nil } }
         let totalLines = fullRows.count + fullCols.count
 
         if totalLines > 0 {
@@ -1726,24 +2010,27 @@ final class GameViewModel: ObservableObject {
             scoreState.score += bonus
 
             var toClear = Set<GridPos>()
-            for r in fullRows { for c in 0..<Self.gridSize { toClear.insert(GridPos(r: r, c: c)) } }
-            for c in fullCols { for r in 0..<Self.gridSize { toClear.insert(GridPos(r: r, c: c)) } }
+            for r in fullRows { for c in 0..<gridCols { toClear.insert(GridPos(r: r, c: c)) } }
+            for c in fullCols { for r in 0..<gridRows { toClear.insert(GridPos(r: r, c: c)) } }
 
-            let cellStep = (boardFrame.width + Self.boardGap) / CGFloat(Self.gridSize)
-            let cSize = cellStep - Self.boardGap
+            let stepX = (boardFrame.width + Self.boardGap) / CGFloat(gridCols)
+            let stepY = (boardFrame.height + Self.boardGap) / CGFloat(gridRows)
+            let cW = stepX - Self.boardGap
+            let cH = stepY - Self.boardGap
+            let cSize = min(cW, cH)
 
             for r in fullRows {
-                stageEngine.spawnLineFlash(isRow: true, index: r, globalBoardFrame: boardFrame, color: piece.color.uiFlatColor)
+                stageEngine.spawnLineFlash(isRow: true, index: r, globalBoardFrame: boardFrame, gridRows: gridRows, gridCols: gridCols, color: piece.color.uiFlatColor)
             }
             for c in fullCols {
-                stageEngine.spawnLineFlash(isRow: false, index: c, globalBoardFrame: boardFrame, color: piece.color.uiFlatColor)
+                stageEngine.spawnLineFlash(isRow: false, index: c, globalBoardFrame: boardFrame, gridRows: gridRows, gridCols: gridCols, color: piece.color.uiFlatColor)
             }
 
             var sumX: CGFloat = 0
             var sumY: CGFloat = 0
             for p in toClear {
-                let cx = boardFrame.minX + CGFloat(p.c) * cellStep + cSize / 2
-                let cy = boardFrame.minY + CGFloat(p.r) * cellStep + cSize / 2
+                let cx = boardFrame.minX + CGFloat(p.c) * stepX + cW / 2
+                let cy = boardFrame.minY + CGFloat(p.r) * stepY + cH / 2
                 let center = CGPoint(x: cx, y: cy)
                 sumX += cx
                 sumY += cy
@@ -1804,11 +2091,16 @@ final class GameViewModel: ObservableObject {
                 }
             }
         }
+
         saveState()
+        updateDangerIndicators()
 
         if checkGameOver() {
             let finalScore = scoreState.score
             let finalBest = headerState.bestScore
+            headerState.isNearGameOver = false
+            scoreState.isNearGameOver = false
+            boardState.isNearGameOver = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self else { return }
                 if self.headerState.soundOn { SoundEngine.shared.gameOver() }
@@ -1844,6 +2136,8 @@ final class GameViewModel: ObservableObject {
         let scoreSnapshot = scoreState.score
         let comboSnapshot = scoreState.combo
         let movesSnapshot = movesWithoutClear
+        let rSnap = gridRows
+        let cSnap = gridCols
 
         saveQueue.async {
             let state = SavedState(
@@ -1851,7 +2145,9 @@ final class GameViewModel: ObservableObject {
                 tray: traySnapshot,
                 score: scoreSnapshot,
                 combo: comboSnapshot,
-                movesWithoutClear: movesSnapshot
+                movesWithoutClear: movesSnapshot,
+                rows: rSnap,
+                cols: cSnap
             )
             if let data = try? JSONEncoder().encode(state) {
                 UserDefaults.standard.set(data, forKey: "bb_state")
@@ -1860,15 +2156,31 @@ final class GameViewModel: ObservableObject {
     }
 
     private func loadOrNewGame() {
+        let savedRows = UserDefaults.standard.integer(forKey: "bb_grid_rows")
+        let savedCols = UserDefaults.standard.integer(forKey: "bb_grid_cols")
+        if savedRows >= Self.minGridDim && savedRows <= Self.maxGridDim { gridRows = savedRows }
+        if savedCols >= Self.minGridDim && savedCols <= Self.maxGridDim { gridCols = savedCols }
+
         if let data = UserDefaults.standard.data(forKey: "bb_state"),
            let state = try? JSONDecoder().decode(SavedState.self, from: data),
-           state.board.count == Self.gridSize {
+           state.board.count >= Self.minGridDim,
+           state.board.count <= Self.maxGridDim,
+           let firstRow = state.board.first,
+           firstRow.count >= Self.minGridDim,
+           firstRow.count <= Self.maxGridDim {
+            gridRows = state.board.count
+            gridCols = firstRow.count
             board = state.board.map { row in row.map { $0.flatMap(BlockColor.init(rawValue:)) } }
             trayState.tray = state.tray
             scoreState.score = state.score
             scoreState.combo = state.combo
+            scoreState.gridRows = gridRows
+            scoreState.gridCols = gridCols
+            boardState.rows = gridRows
+            boardState.cols = gridCols
             movesWithoutClear = state.movesWithoutClear
             syncBoardRenderCells()
+            updateDangerIndicators()
             if checkGameOver() {
                 overlayState.finalScore = scoreState.score
                 overlayState.finalBest = headerState.bestScore
@@ -2024,10 +2336,10 @@ struct StarfieldBackgroundView: UIViewRepresentable {
     func updateUIView(_ uiView: StarfieldUIView, context: Context) {}
 }
 
-// MARK: - Hardware ShadowPath Board Background (Zero Re-blur During Shake)
+// MARK: - Hardware ShadowPath Board Background
 
 final class BoardShadowUIView: UIView {
-    private let cyanGlowLayer = CALayer()
+    private let glowLayer = CALayer()
     private let dropShadowLayer = CALayer()
 
     override init(frame: CGRect) {
@@ -2035,12 +2347,12 @@ final class BoardShadowUIView: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
-        cyanGlowLayer.backgroundColor = UIColor(hex: 0x0B1326).cgColor
-        cyanGlowLayer.cornerRadius = 18
-        cyanGlowLayer.shadowColor = UIColor(hex: 0x32D7FF).cgColor
-        cyanGlowLayer.shadowOpacity = 0.14
-        cyanGlowLayer.shadowRadius = 18
-        cyanGlowLayer.shadowOffset = .zero
+        glowLayer.backgroundColor = UIColor(hex: 0x0B1326).cgColor
+        glowLayer.cornerRadius = 18
+        glowLayer.shadowColor = UIColor(hex: 0x32D7FF).cgColor
+        glowLayer.shadowOpacity = 0.14
+        glowLayer.shadowRadius = 18
+        glowLayer.shadowOffset = .zero
 
         dropShadowLayer.backgroundColor = UIColor(hex: 0x0B1326).cgColor
         dropShadowLayer.cornerRadius = 18
@@ -2050,10 +2362,18 @@ final class BoardShadowUIView: UIView {
         dropShadowLayer.shadowOffset = CGSize(width: 0, height: 8)
 
         layer.addSublayer(dropShadowLayer)
-        layer.addSublayer(cyanGlowLayer)
+        layer.addSublayer(glowLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setDanger(_ danger: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glowLayer.shadowColor = (danger ? UIColor(hex: 0xFF5E6C) : UIColor(hex: 0x32D7FF)).cgColor
+        glowLayer.shadowOpacity = danger ? 0.30 : 0.14
+        CATransaction.commit()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -2062,21 +2382,26 @@ final class BoardShadowUIView: UIView {
         let path = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
         dropShadowLayer.frame = bounds
         dropShadowLayer.shadowPath = path
-        cyanGlowLayer.frame = bounds
-        cyanGlowLayer.shadowPath = path
+        glowLayer.frame = bounds
+        glowLayer.shadowPath = path
         CATransaction.commit()
     }
 }
 
 struct BoardShadowBackground: UIViewRepresentable {
+    let isDanger: Bool
     func makeUIView(context: Context) -> BoardShadowUIView { BoardShadowUIView() }
-    func updateUIView(_ uiView: BoardShadowUIView, context: Context) {}
+    func updateUIView(_ uiView: BoardShadowUIView, context: Context) {
+        uiView.setDanger(isDanger)
+    }
 }
 
 // MARK: - Isolated Subviews
 
 private struct HeaderView: View {
     @ObservedObject var state: HeaderState
+    let onHint: () -> Void
+    let onSettings: () -> Void
     let onToggleSound: () -> Void
     let onNewGame: () -> Void
 
@@ -2085,10 +2410,10 @@ private struct HeaderView: View {
             HStack(spacing: 6) {
                 Text("👑")
                 Text("\(state.bestScore)")
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(Color(hex: 0xFFD54F))
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.white.opacity(0.11))
             .overlay(Capsule().stroke(Color(hex: 0xFFD54F).opacity(0.28), lineWidth: 1))
@@ -2096,7 +2421,37 @@ private struct HeaderView: View {
 
             Spacer()
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button(action: onHint) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "lightbulb.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(state.isNearGameOver ? Color(hex: 0x122249) : Color(hex: 0xFFE047))
+                            .frame(width: 40, height: 40)
+                            .background(
+                                state.isNearGameOver
+                                ? AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xFFE047), Color(hex: 0xFFA033)], startPoint: .top, endPoint: .bottom))
+                                : AnyShapeStyle(Color.white.opacity(0.12))
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: Color(hex: 0xFFE047).opacity(state.isNearGameOver ? 0.85 : 0), radius: 10)
+                        if state.isNearGameOver {
+                            Circle()
+                                .fill(Color(hex: 0xFF5E6C))
+                                .frame(width: 10, height: 10)
+                                .overlay(Circle().stroke(Color(hex: 0x0A1328), lineWidth: 1.5))
+                                .offset(x: 3, y: -3)
+                        }
+                    }
+                }
+                Button(action: onSettings) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
                 Button(action: onToggleSound) {
                     Image(systemName: state.soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
                         .font(.system(size: 16, weight: .bold))
@@ -2121,26 +2476,48 @@ private struct HeaderView: View {
 
 private struct ScoreView: View {
     @ObservedObject var state: ScoreState
+    let onHint: () -> Void
 
     var body: some View {
         VStack(spacing: 4) {
             Text("\(state.score)")
-                .font(.system(size: 48, weight: .black, design: .rounded))
+                .font(.system(size: 46, weight: .black, design: .rounded))
                 .foregroundStyle(
                     LinearGradient(colors: [.white, Color(hex: 0xCFE8FF)], startPoint: .top, endPoint: .bottom)
                 )
                 .shadow(color: Color(hex: 0x4EF2FF).opacity(0.28), radius: 10, y: 2)
                 .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
 
-            Text(state.combo >= 2 ? "🔥 COMBO x\(state.combo)" : " ")
-                .font(.system(size: 14, weight: .heavy, design: .rounded))
-                .foregroundColor(Color(hex: 0x4EF2FF))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 3)
-                .background(state.combo >= 2 ? Color(hex: 0x4EF2FF).opacity(0.16) : Color.clear)
-                .clipShape(Capsule())
-                .shadow(color: Color(hex: 0x4EF2FF).opacity(state.combo >= 2 ? 0.6 : 0), radius: 8)
-                .opacity(state.combo >= 2 ? 1 : 0)
+            HStack(spacing: 8) {
+                Text("\(state.gridCols)×\(state.gridRows)")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.55))
+
+                if state.combo >= 2 {
+                    Text("🔥 COMBO x\(state.combo)")
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        .foregroundColor(Color(hex: 0x4EF2FF))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: 0x4EF2FF).opacity(0.16))
+                        .clipShape(Capsule())
+                        .shadow(color: Color(hex: 0x4EF2FF).opacity(0.6), radius: 8)
+                }
+
+                if state.isNearGameOver {
+                    Button(action: onHint) {
+                        Text("Sắp thua! Gợi ý")
+                            .font(.system(size: 12, weight: .heavy, design: .rounded))
+                            .foregroundColor(Color(hex: 0xFFE047))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0xFFE047).opacity(0.16))
+                            .overlay(Capsule().stroke(Color(hex: 0xFFE047).opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+            .frame(minHeight: 22)
         }
     }
 }
@@ -2190,6 +2567,13 @@ private struct BoardCellView: View, Equatable {
                     .resizable()
                     .allowsHitTesting(false)
             }
+        case .hint(let color, _):
+            let glowSide = cellSize + TileSpriteCache.highlightGlowPadding * 2
+            Image(uiImage: TileSpriteCache.shared.boardHint(color, cellSize: cellSize))
+                .resizable()
+                .frame(width: glowSide, height: glowSide)
+                .scaleEffect(1.03)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -2200,10 +2584,13 @@ private struct BoardView: View {
 
     var body: some View {
         VStack(spacing: GameViewModel.boardGap) {
-            ForEach(0..<GameViewModel.gridSize, id: \.self) { r in
+            ForEach(0..<state.rows, id: \.self) { r in
                 HStack(spacing: GameViewModel.boardGap) {
-                    ForEach(0..<GameViewModel.gridSize, id: \.self) { c in
-                        BoardCellView(state: state.cells[r][c], cellSize: state.cellSize)
+                    ForEach(0..<state.cols, id: \.self) { c in
+                        let cellState: BoardCellRenderState = (r < state.cells.count && c < state.cells[r].count)
+                            ? state.cells[r][c]
+                            : .empty
+                        BoardCellView(state: cellState, cellSize: state.cellSize)
                             .equatable()
                     }
                 }
@@ -2220,15 +2607,17 @@ private struct BoardView: View {
         .onPreferenceChange(BoardFrameKey.self) { newFrame in
             onFrameChange(newFrame)
         }
-        .aspectRatio(1, contentMode: .fit)
+        .aspectRatio(CGFloat(state.cols) / CGFloat(max(1, state.rows)), contentMode: .fit)
         .padding(10)
         .drawingGroup()
-        .background(BoardShadowBackground())
+        .background(BoardShadowBackground(isDanger: state.isNearGameOver))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(
                     LinearGradient(
-                        colors: [Color(hex: 0x4EF2FF).opacity(0.26), .white.opacity(0.06)],
+                        colors: state.isNearGameOver
+                            ? [Color(hex: 0xFFE047).opacity(0.45), Color(hex: 0xFF5E6C).opacity(0.28)]
+                            : [Color(hex: 0x4EF2FF).opacity(0.26), .white.opacity(0.06)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -2259,13 +2648,19 @@ private struct TrayView: View {
     private func traySlotView(slot: Int) -> some View {
         let piece = state.tray[slot]
         let isHidden = state.hiddenTraySlot == slot
+        let isHinted = state.hintedTraySlot == slot && !isHidden
+
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.05))
+                .fill(isHinted ? Color(hex: 0xFFE047).opacity(0.14) : Color.white.opacity(0.05))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(
+                            isHinted ? Color(hex: 0xFFE047) : Color.white.opacity(0.08),
+                            lineWidth: isHinted ? 2 : 1
+                        )
                 )
+                .shadow(color: Color(hex: 0xFFE047).opacity(isHinted ? 0.5 : 0), radius: 10)
 
             if let piece, !isHidden {
                 let miniSize: CGFloat = max(piece.rows, piece.cols) >= 4 ? 13 : 16
@@ -2313,15 +2708,24 @@ private struct TrayView: View {
     }
 }
 
-private struct BannerAndGameOverOverlay: View {
+private struct OverlaysView: View {
     @ObservedObject var state: OverlayState
+    let onCloseSettings: () -> Void
+    let onApplyGrid: (Int, Int) -> Void
     let onRestart: () -> Void
+
+    private let presets: [(String, Int, Int)] = [
+        ("6×6", 6, 6),
+        ("8×8", 8, 8),
+        ("10×10", 10, 10),
+        ("10×7", 10, 7)
+    ]
 
     var body: some View {
         ZStack {
             if let banner = state.floatBanner {
                 Text(banner)
-                    .font(.system(size: 32, weight: .black, design: .rounded))
+                    .font(.system(size: 30, weight: .black, design: .rounded))
                     .foregroundStyle(
                         LinearGradient(
                             colors: [.white, Color(hex: 0xFFE047), Color(hex: 0xFFA033)],
@@ -2331,10 +2735,127 @@ private struct BannerAndGameOverOverlay: View {
                     )
                     .shadow(color: Color(hex: 0xFFE047).opacity(0.85), radius: 14)
                     .shadow(color: .black.opacity(0.75), radius: 6, y: 4)
-                    .padding(28)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
                     .drawingGroup()
                     .transition(.scale(scale: 0.55).combined(with: .opacity))
                     .allowsHitTesting(false)
+            }
+
+            if state.isSettingsOpen {
+                ZStack {
+                    Color.black.opacity(0.75).ignoresSafeArea()
+                    VStack(spacing: 18) {
+                        HStack {
+                            Text("TUỲ CHỈNH LƯỚI")
+                                .font(.system(size: 20, weight: .black, design: .rounded))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Button(action: onCloseSettings) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.white.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+
+                        VStack(spacing: 6) {
+                            HStack {
+                                Text("Số ô ngang (Cột)")
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white.opacity(0.85))
+                                Spacer()
+                                Text("\(state.draftCols)")
+                                    .font(.system(size: 17, weight: .black, design: .rounded))
+                                    .foregroundColor(Color(hex: 0x4EF2FF))
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(state.draftCols) },
+                                    set: { state.draftCols = Int($0.rounded()) }
+                                ),
+                                in: Double(GameViewModel.minGridDim)...Double(GameViewModel.maxGridDim),
+                                step: 1
+                            )
+                            .tint(Color(hex: 0x4EF2FF))
+                        }
+
+                        VStack(spacing: 6) {
+                            HStack {
+                                Text("Số ô dọc (Hàng)")
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white.opacity(0.85))
+                                Spacer()
+                                Text("\(state.draftRows)")
+                                    .font(.system(size: 17, weight: .black, design: .rounded))
+                                    .foregroundColor(Color(hex: 0xFFE047))
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(state.draftRows) },
+                                    set: { state.draftRows = Int($0.rounded()) }
+                                ),
+                                in: Double(GameViewModel.minGridDim)...Double(GameViewModel.maxGridDim),
+                                step: 1
+                            )
+                            .tint(Color(hex: 0xFFE047))
+                        }
+
+                        HStack(spacing: 8) {
+                            ForEach(presets, id: \.0) { label, r, c in
+                                let active = state.draftRows == r && state.draftCols == c
+                                Button {
+                                    state.draftRows = r
+                                    state.draftCols = c
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                                        .foregroundColor(active ? Color(hex: 0x0A1328) : .white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(active ? Color(hex: 0x4EF2FF) : Color.white.opacity(0.12))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+                        }
+
+                        Button {
+                            onApplyGrid(state.draftRows, state.draftCols)
+                        } label: {
+                            Text("ÁP DỤNG (\(state.draftCols)×\(state.draftRows))")
+                                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(
+                                    LinearGradient(
+                                        colors: [Color(hex: 0x4CD964), Color(hex: 0x21A638)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: Color(hex: 0x157526), radius: 0, y: 5)
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 325)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(hex: 0x21376B), Color(hex: 0x142246)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .stroke(Color.white.opacity(0.15), lineWidth: 2)
+                    )
+                    .shadow(color: .black.opacity(0.6), radius: 24)
+                }
             }
 
             if state.isGameOver {
@@ -2394,7 +2915,7 @@ private struct BannerAndGameOverOverlay: View {
     }
 }
 
-// MARK: - Main GameView (Static Root Shell — Never Re-evaluates During Gameplay)
+// MARK: - Main GameView
 
 struct GameView: View {
     @StateObject private var vm = GameViewModel()
@@ -2404,14 +2925,19 @@ struct GameView: View {
             StarfieldBackgroundView()
                 .ignoresSafeArea()
 
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 HeaderView(
                     state: vm.headerState,
+                    onHint: { vm.requestHint() },
+                    onSettings: { vm.openSettings() },
                     onToggleSound: { vm.toggleSound() },
                     onNewGame: { vm.startNewGame(userInitiated: true) }
                 )
 
-                ScoreView(state: vm.scoreState)
+                ScoreView(
+                    state: vm.scoreState,
+                    onHint: { vm.requestHint() }
+                )
 
                 BoardView(
                     state: vm.boardState,
@@ -2434,8 +2960,10 @@ struct GameView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
-            BannerAndGameOverOverlay(
+            OverlaysView(
                 state: vm.overlayState,
+                onCloseSettings: { vm.closeSettings() },
+                onApplyGrid: { r, c in vm.applyCustomGrid(rows: r, cols: c) },
                 onRestart: { vm.startNewGame(userInitiated: true) }
             )
         }

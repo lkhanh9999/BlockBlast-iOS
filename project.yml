@@ -7,9 +7,19 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ARCHS: "arm64"
+    ONLY_ACTIVE_ARCH: "NO"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_BITCODE: "NO"
     CODE_SIGN_IDENTITY: ""
     CODE_SIGNING_REQUIRED: "NO"
     CODE_SIGNING_ALLOWED: "NO"
+  configs:
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      SWIFT_COMPILATION_MODE: "wholemodule"
+      DEBUG_INFORMATION_FORMAT: "dwarf"
+      DEAD_CODE_STRIPPING: "YES"
 targets:
   BlockBlast:
     type: application
@@ -28,4 +38,5 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_UIRequiresFullScreen: "YES"
+        INFOPLIST_KEY_UIStatusBarStyle: "UIStatusBarStyleLightContent"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

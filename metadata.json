@@ -1,0 +1,5 @@
+{
+  "name": "Block Blast!",
+  "description": "Fast-paced 8x8 block puzzle game with combos, glowing line clears, synthesized sound effects, and local high-score persistence.",
+  "requestFramePermissions": []
+}
